@@ -25,12 +25,16 @@ function close() { if (appFeedbackState.dialog) appFeedbackState.dialog.open = f
 function cancel() { dialog.value?.onNegativeClick?.(); close() }
 async function confirm() {
   if (isSubmitting.value) return
+  const activeDialog = appFeedbackState.dialog
+  if (!activeDialog) return
   isSubmitting.value = true
   try {
-    await dialog.value?.onPositiveClick?.()
+    await activeDialog.onPositiveClick?.()
   } finally {
     isSubmitting.value = false
-    close()
+    if (appFeedbackState.dialog === activeDialog) {
+      close()
+    }
   }
 }
 function onOpenChange(open: boolean) { if (!open && !isSubmitting.value) cancel() }

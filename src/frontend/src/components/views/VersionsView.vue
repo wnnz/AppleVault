@@ -33,7 +33,6 @@
             :type="isBatchQuerying ? 'error' : 'default'"
             :secondary="!isBatchQuerying"
             size="small"
-            :loading="isBatchQuerying"
             :disabled="versionItems.length === 0 || isListingVersions || isTargetQuerying"
             @click="handleBatchQueryClick"
           >
@@ -43,7 +42,6 @@
             :type="isTargetQuerying ? 'error' : 'default'"
             :secondary="!isTargetQuerying"
             size="small"
-            :loading="isTargetQuerying"
             :disabled="versionItems.length === 0 || isListingVersions || isBatchQuerying"
             @click="handleTargetQueryClick"
           >
@@ -161,6 +159,15 @@ const versionForm = ref({
   filter: ''
 })
 
+// Snapshot of the app that owns the currently displayed versionItems table so
+// editing the Bundle ID input without re-querying cannot corrupt row actions.
+const loadedApp = ref({
+  bundleId: '',
+  appId: 0,
+  appName: '',
+  platform: ''
+})
+
 const versionItems = ref<VersionItem[]>([])
 
 const filteredVersions = computed(() => {
@@ -173,6 +180,18 @@ const filteredVersions = computed(() => {
     item.releaseDate.toLowerCase().includes(f)
   )
 })
+
+function activeVersionTarget() {
+  if (loadedApp.value.bundleId) {
+    return loadedApp.value
+  }
+  return {
+    bundleId: versionForm.value.bundleId,
+    appId: versionForm.value.appId,
+    appName: versionForm.value.appName,
+    platform: versionForm.value.platform
+  }
+}
 
 async function cancellableSleep(ms: number, stopRef: { value: boolean }, epoch: number): Promise<boolean> {
   const start = Date.now()
@@ -188,11 +207,12 @@ async function cancellableSleep(ms: number, stopRef: { value: boolean }, epoch: 
  */
 async function querySingleVersionMetadata(row: VersionItem) {
   const epoch = queryEpoch
+  const target = activeVersionTarget()
   row.isQuerying = true
   emit('busyChange', true, `正在查询版本 ID ${row.versionId} 的详情...`)
 
   try {
-    const res = await GetVersionMetadata(versionForm.value.bundleId, row.versionId, versionForm.value.appId)
+    const res = await GetVersionMetadata(target.bundleId, row.versionId, target.appId, target.platform)
     if (epoch !== queryEpoch) return
     row.displayVersion = res.displayVersion
     row.fileSize = res.displayFileSize
@@ -226,20 +246,33 @@ async function handleListVersions() {
   stopAllQueries()
   const epoch = ++queryEpoch
   versionItems.value = []
+  loadedApp.value = { bundleId: '', appId: 0, appName: '', platform: '' }
+
+  const requestBundleId = versionForm.value.bundleId
+  const requestAppId = versionForm.value.appId
+  const requestAppName = versionForm.value.appName
+  const requestPlatform = versionForm.value.platform
 
   isListingVersions.value = true
-  emit('busyChange', true, `正在查询 ${versionForm.value.bundleId} 的历史版本列表...`)
+  emit('busyChange', true, `正在查询 ${requestBundleId} 的历史版本列表...`)
 
   try {
-    const res = await ListVersions(versionForm.value.bundleId, versionForm.value.appId)
+    const res = await ListVersions(requestBundleId, requestAppId, requestPlatform)
     if (epoch !== queryEpoch) return
-    if (res.appID && res.appID > 0) {
-      versionForm.value.appId = res.appID
+    const resolvedAppId = res.appID && res.appID > 0 ? res.appID : requestAppId
+    const resolvedAppName = requestAppName || res.appName || ''
+    const resolvedBundleId = res.bundleID || requestBundleId
+
+    versionForm.value.appId = resolvedAppId
+    versionForm.value.appName = resolvedAppName
+    selectedBundleId.value = resolvedBundleId
+    loadedApp.value = {
+      bundleId: resolvedBundleId,
+      appId: resolvedAppId,
+      appName: resolvedAppName,
+      platform: requestPlatform
     }
-    if (res.appName && !versionForm.value.appName) {
-      versionForm.value.appName = res.appName
-    }
-    selectedBundleId.value = res.bundleID || versionForm.value.bundleId
+
     versionItems.value = (res.externalVersionIdentifiers || []).map(id => {
       const cached = res.metadata?.[id]
       if (cached && cached.displayVersion) {
@@ -276,9 +309,10 @@ async function fetchItemMetadata(index: number, epoch: number): Promise<{ ok: bo
   if (item.displayVersion && item.displayVersion !== '未查询') {
     return { ok: true, version: item.displayVersion, cached: true }
   }
+  const target = activeVersionTarget()
   item.isQuerying = true
   try {
-    const res = await GetVersionMetadata(versionForm.value.bundleId, item.versionId, versionForm.value.appId)
+    const res = await GetVersionMetadata(target.bundleId, item.versionId, target.appId, target.platform)
     if (epoch !== queryEpoch) return { ok: false, version: '', stale: true }
     item.displayVersion = res.displayVersion
     item.fileSize = res.displayFileSize
@@ -344,6 +378,8 @@ async function runBatchQuery(count: number) {
     if (epoch === queryEpoch && !shouldStopBatchQuery.value) {
       emit('busyChange', false, '批量查询完成。')
       message.success('批量查询完成')
+    } else if (epoch === queryEpoch && shouldStopBatchQuery.value) {
+      emit('busyChange', false, '批量查询已手动停止。')
     }
   } catch (err: any) {
     if (epoch === queryEpoch) {
@@ -519,7 +555,7 @@ async function runTargetQuery(targetVersion: string) {
     } else if (found && foundItem) {
       emit('busyChange', false, `已找到目标版本 ${foundItem.displayVersion} (构建 ID: ${foundItem.versionId})！`)
       message.success(`已查询到指定版本 ${foundItem.displayVersion}！`)
-      versionForm.value.filter = targetVersion
+      versionForm.value.filter = foundItem.displayVersion !== '未查询' ? foundItem.displayVersion : foundItem.versionId
     } else {
       emit('busyChange', false, `检索完成，未在历史记录中找到指定版本: ${targetVersion}`)
       message.warning(`未找到版本号: ${targetVersion}`)
@@ -557,6 +593,7 @@ function resetVersionsState() {
   versionForm.value.appName = ''
   versionForm.value.appId = 0
   versionForm.value.platform = ''
+  loadedApp.value = { bundleId: '', appId: 0, appName: '', platform: '' }
   versionItems.value = []
 }
 
@@ -614,7 +651,7 @@ const versionColumns = [
         h(AppButton, {
           size: 'tiny',
           type: 'primary',
-          onClick: () => emit('downloadVersion', row, versionForm.value)
+          onClick: () => emit('downloadVersion', row, { ...activeVersionTarget() })
         }, () => '下载')
       ])
     }

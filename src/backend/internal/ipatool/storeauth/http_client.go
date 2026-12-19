@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,6 +21,37 @@ const appleRootDERHash = "b0b1730ecbc7ff4505142c49f1295e6eda6bcaed7e2c68c5be91b5
 
 //go:embed apple_root_ca.pem
 var appleRootCAPEM []byte
+
+type swappableTransport struct {
+	current atomic.Pointer[http.Transport]
+}
+
+func newSwappableTransport(t *http.Transport) *swappableTransport {
+	st := &swappableTransport{}
+	st.current.Store(t)
+	return st
+}
+
+func (st *swappableTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return st.current.Load().RoundTrip(req)
+}
+
+func (st *swappableTransport) CloseIdleConnections() {
+	if t := st.current.Load(); t != nil {
+		t.CloseIdleConnections()
+	}
+}
+
+func (st *swappableTransport) load() *http.Transport {
+	return st.current.Load()
+}
+
+func (st *swappableTransport) swap(next *http.Transport) {
+	prev := st.current.Swap(next)
+	if prev != nil {
+		prev.CloseIdleConnections()
+	}
+}
 
 // NewHTTPClient returns the isolated client used for Apple authentication.
 // base, when non-nil, is cloned as the transport instead of http.DefaultTransport.
@@ -31,7 +63,7 @@ func NewHTTPClient(jar http.CookieJar, base *http.Transport) *http.Client {
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 
 	return &http.Client{
-		Transport: transport,
+		Transport: newSwappableTransport(transport),
 		Jar:       jar,
 		Timeout:   30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -69,18 +101,34 @@ func installAppleRoot(ctx context.Context, client *http.Client) error {
 	}
 	roots.AddCert(certificate)
 
-	transport, ok := client.Transport.(*http.Transport)
-	if !ok {
+	switch typed := client.Transport.(type) {
+	case *swappableTransport:
+		transport := typed.load()
+		updated := transport.Clone()
+		if transport.TLSClientConfig != nil {
+			updated.TLSClientConfig = transport.TLSClientConfig.Clone()
+		} else {
+			updated.TLSClientConfig = &tls.Config{}
+		}
+		updated.TLSClientConfig.RootCAs = roots
+		updated.TLSClientConfig.MinVersion = tls.VersionTLS12
+		typed.swap(updated)
+		return nil
+	case *http.Transport:
+		updated := typed.Clone()
+		if typed.TLSClientConfig != nil {
+			updated.TLSClientConfig = typed.TLSClientConfig.Clone()
+		} else {
+			updated.TLSClientConfig = &tls.Config{}
+		}
+		updated.TLSClientConfig.RootCAs = roots
+		updated.TLSClientConfig.MinVersion = tls.VersionTLS12
+		typed.CloseIdleConnections()
+		client.Transport = updated
+		return nil
+	default:
 		return errors.New("apple authentication transport is unsupported")
 	}
-	updated := transport.Clone()
-	updated.TLSClientConfig = transport.TLSClientConfig.Clone()
-	updated.TLSClientConfig.RootCAs = roots
-	updated.TLSClientConfig.MinVersion = tls.VersionTLS12
-	transport.CloseIdleConnections()
-	client.Transport = updated
-
-	return nil
 }
 
 func validAppleRoot(certificate *x509.Certificate, now time.Time) bool {

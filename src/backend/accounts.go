@@ -234,6 +234,7 @@ func (a *App) RefreshAccount(accountID string) (AccountInfo, error) {
 			return AccountInfo{}, err
 		}
 		a.invalidateStoreSessions(accountID)
+		a.invalidateOwnedAppsCache(accountID)
 		return accountInfo(a.accounts.Accounts[index], a.accounts.ActiveAccountID), nil
 	}
 	return AccountInfo{}, errors.New("账号不存在")
@@ -269,6 +270,7 @@ func (a *App) upsertAccount(account appstore.Account, storageID string, legacy b
 		return AccountInfo{}, err
 	}
 	a.invalidateStoreSessions(storageID)
+	a.invalidateOwnedAppsCache(storageID)
 	return accountInfo(storedAccount{ID: storageID, Name: account.Name, Email: account.Email, Region: region}, storageID), nil
 }
 
@@ -289,6 +291,7 @@ func (a *App) SwitchAccount(accountID string) (AccountInfo, error) {
 
 	a.cancelStoreCommands()
 	a.invalidateStoreSessions("")
+	a.invalidateOwnedAppsCache("")
 	a.accountMu.Lock()
 	defer a.accountMu.Unlock()
 	for index := range a.accounts.Accounts {
@@ -315,6 +318,7 @@ func (a *App) cleanupAccountCredentials(accountID string, legacy bool) {
 	passphrase := a.settings.KeychainPassphrase
 	a.settingsMu.RUnlock()
 
+	credentialKeys := []string{"account", "kbsync-v1", "anisette-v4", "kbsync_cache"}
 	if ring, err := keyring.Open(keyring.Config{
 		AllowedBackends: []keyring.BackendType{
 			keyring.KeychainBackend,
@@ -330,14 +334,16 @@ func (a *App) cleanupAccountCredentials(accountID string, legacy bool) {
 			return passphrase, nil
 		},
 	}); err == nil {
-		_ = ring.Remove("account")
-		_ = ring.Remove("kbsync_cache")
+		for _, key := range credentialKeys {
+			_ = ring.Remove(key)
+		}
 	}
 
 	if legacy {
 		_ = os.Remove(filepath.Join(configDir, ipatoolCookieFile))
-		_ = os.Remove(filepath.Join(configDir, "account"))
-		_ = os.Remove(filepath.Join(configDir, "kbsync_cache"))
+		for _, key := range credentialKeys {
+			_ = os.Remove(filepath.Join(configDir, key))
+		}
 	} else {
 		_ = os.RemoveAll(configDir)
 	}
@@ -354,14 +360,22 @@ func (a *App) RemoveAccount(accountID string) (AccountInfo, error) {
 		a.cancelStoreCommands()
 	}
 	a.invalidateStoreSessions(item.ID)
+	a.invalidateOwnedAppsCache(item.ID)
 	a.cleanupAccountCredentials(item.ID, item.Legacy)
 
 	a.accountMu.Lock()
-	filtered := make([]storedAccount, 0, len(a.accounts.Accounts)-1)
+	found := false
+	filtered := make([]storedAccount, 0, len(a.accounts.Accounts))
 	for _, candidate := range a.accounts.Accounts {
-		if candidate.ID != accountID {
-			filtered = append(filtered, candidate)
+		if candidate.ID == accountID {
+			found = true
+			continue
 		}
+		filtered = append(filtered, candidate)
+	}
+	if !found {
+		a.accountMu.Unlock()
+		return AccountInfo{}, errors.New("账号不存在")
 	}
 	a.accounts.Accounts = filtered
 	if a.accounts.ActiveAccountID == accountID {

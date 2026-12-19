@@ -108,6 +108,7 @@ const limitOptions = [
 ]
 
 const isSearching = ref(false)
+const purchasingBundleIds = ref<Record<string, boolean>>({})
 const searchForm = ref({
   term: '',
   limit: 10,
@@ -151,6 +152,8 @@ async function handleSearch() {
  * 获取应用正版授权许可
  */
 async function handlePurchaseApp(bundleId: string) {
+  if (purchasingBundleIds.value[bundleId]) return
+  purchasingBundleIds.value = { ...purchasingBundleIds.value, [bundleId]: true }
   emit('busyChange', true, `正在获取应用授权: ${bundleId}...`)
   try {
     const res = await Purchase(bundleId, searchForm.value.platform)
@@ -164,6 +167,9 @@ async function handlePurchaseApp(bundleId: string) {
   } catch (err: any) {
     message.error(`获取许可失败: ${err}`)
     emit('busyChange', false, '获取许可失败')
+  } finally {
+    const { [bundleId]: _, ...rest } = purchasingBundleIds.value
+    purchasingBundleIds.value = rest
   }
 }
 
@@ -182,7 +188,12 @@ const searchColumns = [
       return h('div', { class: 'app-button-group' }, [
         h(AppButton, { size: 'tiny', secondary: true, onClick: () => emit('selectAppForVersions', row, searchForm.value.platform) }, () => '历史版本'),
         h(AppButton, { size: 'tiny', type: 'primary', onClick: () => emit('downloadApp', row, searchForm.value.platform) }, () => '下载'),
-        h(AppButton, { size: 'tiny', secondary: true, onClick: () => handlePurchaseApp(row.bundleID) }, () => '获取许可')
+        h(AppButton, {
+          size: 'tiny',
+          secondary: true,
+          loading: !!purchasingBundleIds.value[row.bundleID],
+          onClick: () => handlePurchaseApp(row.bundleID)
+        }, () => '获取许可')
       ])
     }
   }

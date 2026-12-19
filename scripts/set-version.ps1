@@ -1,4 +1,4 @@
-﻿param (
+param (
     [Parameter(Mandatory)]
     [string]$Version
 )
@@ -15,7 +15,8 @@ function Update-RegexMatch {
     param (
         [string]$RelativePath,
         [string]$Pattern,
-        [int]$MaxCount = 0
+        [int]$MaxCount = 0,
+        [string]$Value = $Version
     )
     $FullPath = Join-Path $RepoRoot $RelativePath
     $Content = [IO.File]::ReadAllText($FullPath, $Utf8NoBom)
@@ -23,7 +24,7 @@ function Update-RegexMatch {
     if (-not $Regex.IsMatch($Content)) {
         throw "在 $RelativePath 中未找到匹配模式: $Pattern"
     }
-    $Replacement = '${1}' + $Version + '${2}'
+    $Replacement = '${1}' + $Value + '${2}'
     if ($MaxCount -gt 0) {
         $Updated = $Regex.Replace($Content, $Replacement, $MaxCount)
     } else {
@@ -36,7 +37,8 @@ function Update-RegexMatch {
 $UpdatedFiles = @(
     (Update-RegexMatch -RelativePath "src/backend/update.go" -Pattern '(AppVersion\s*=\s*")[^"]+(")' -MaxCount 1),
     (Update-RegexMatch -RelativePath "src/frontend/package.json" -Pattern '("version"\s*:\s*")[^"]+(")' -MaxCount 1),
-    (Update-RegexMatch -RelativePath "wails.json" -Pattern '("productVersion"\s*:\s*")[^"]+(")' -MaxCount 1)
+    (Update-RegexMatch -RelativePath "wails.json" -Pattern '("productVersion"\s*:\s*")[^"]+(")' -MaxCount 1),
+    (Update-RegexMatch -RelativePath "build/windows/wails.exe.manifest" -Pattern '(<assemblyIdentity\b[^>]*\bname="com\.wails\.AppleVault"[^>]*\bversion=")[^"]+(")' -MaxCount 1 -Value "$Version.0")
 )
 
 Write-Host "已将版本号统一更新为 $Version：" -ForegroundColor Green

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	gohttp "net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -375,5 +376,210 @@ func TestSyncCookieJarOnlySavesWhenDirty(t *testing.T) {
 	}
 	if spy.saveCalls != 1 {
 		t.Fatalf("subsequent Save without mutations should skip inner Save, got %d", spy.saveCalls)
+	}
+}
+
+type blockingRefreshTestStore struct {
+	appstore.AppStore
+	started    chan struct{}
+	release    chan struct{}
+	cached     appstore.Account
+	refreshed  appstore.Account
+	loginCalls atomic.Int32
+}
+
+func (s *blockingRefreshTestStore) AccountInfo() (appstore.AccountInfoOutput, error) {
+	return appstore.AccountInfoOutput{Account: s.cached}, nil
+}
+
+func (s *blockingRefreshTestStore) Login(input appstore.LoginInput) (appstore.LoginOutput, error) {
+	s.loginCalls.Add(1)
+	close(s.started)
+	select {
+	case <-s.release:
+		return appstore.LoginOutput{Account: s.refreshed}, nil
+	case <-input.Context.Done():
+		return appstore.LoginOutput{}, input.Context.Err()
+	}
+}
+
+func TestRefreshAccountSharedSurvivesLeaderContextCancel(t *testing.T) {
+	app := NewApp()
+	stale := appstore.Account{Email: "user@example.com", Password: "secret", PasswordToken: "expired"}
+	store := &blockingRefreshTestStore{
+		started:   make(chan struct{}),
+		release:   make(chan struct{}),
+		cached:    stale,
+		refreshed: appstore.Account{Email: "user@example.com", Password: "secret", PasswordToken: "fresh-token"},
+	}
+
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	leaderDone := make(chan error, 1)
+	go func() {
+		_, err := app.refreshAccountShared(leaderCtx, "acc-shared", store, stale)
+		leaderDone <- err
+	}()
+
+	<-store.started
+
+	followerDone := make(chan struct {
+		acc appstore.Account
+		err error
+	}, 1)
+	go func() {
+		acc, err := app.refreshAccountShared(context.Background(), "acc-shared", store, stale)
+		followerDone <- struct {
+			acc appstore.Account
+			err error
+		}{acc: acc, err: err}
+	}()
+
+	// 给 follower 足够时间挂入等待队列后，再取消 leader 上下文
+	time.Sleep(20 * time.Millisecond)
+	cancelLeader()
+	if err := <-leaderDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected leader to receive context.Canceled, got %v", err)
+	}
+
+	close(store.release)
+	got := <-followerDone
+	if got.err != nil || got.acc.PasswordToken != "fresh-token" {
+		t.Fatalf("follower should succeed after leader canceled: acc=%+v err=%v", got.acc, got.err)
+	}
+	if calls := store.loginCalls.Load(); calls != 1 {
+		t.Fatalf("expected exactly 1 Login call, got %d", calls)
+	}
+}
+
+type ownedAppsCacheTestStore struct {
+	appstore.AppStore
+	apps      []appstore.App
+	calls     atomic.Int32
+	lastInput appstore.OwnedAppsInput
+}
+
+func (s *ownedAppsCacheTestStore) AccountInfo() (appstore.AccountInfoOutput, error) {
+	return appstore.AccountInfoOutput{Account: appstore.Account{Email: "user@example.com", PasswordToken: "tok", StoreFront: "143465-2,34"}}, nil
+}
+
+func (s *ownedAppsCacheTestStore) OwnedApps(input appstore.OwnedAppsInput) (appstore.OwnedAppsOutput, error) {
+	s.calls.Add(1)
+	s.lastInput = input
+	return appstore.OwnedAppsOutput{
+		Count:      len(s.apps),
+		TotalCount: len(s.apps),
+		Page:       1,
+		Results:    append([]appstore.App(nil), s.apps...),
+	}, nil
+}
+
+func TestListPurchasedPageContextCachesAcrossPagesAndInvalidates(t *testing.T) {
+	app := NewApp()
+	store := &ownedAppsCacheTestStore{
+		apps: []appstore.App{
+			{ID: 1, BundleID: "com.a", Name: "A"},
+			{ID: 2, BundleID: "com.b", Name: "B"},
+			{ID: 3, BundleID: "com.c", Name: "C"},
+		},
+	}
+
+	page1, err := listPurchasedPageContext(context.Background(), app, "acc-1", store, 1, 2)
+	if err != nil {
+		t.Fatalf("page 1 error = %v", err)
+	}
+	if page1.TotalCount != 3 || page1.Count != 2 || len(page1.Apps) != 2 || !store.lastInput.All {
+		t.Fatalf("unexpected page 1 result: %+v (lastInput.All=%v)", page1, store.lastInput.All)
+	}
+
+	page2, err := listPurchasedPageContext(context.Background(), app, "acc-1", store, 2, 2)
+	if err != nil {
+		t.Fatalf("page 2 error = %v", err)
+	}
+	if page2.TotalCount != 3 || page2.Count != 1 || len(page2.Apps) != 1 || page2.Apps[0].BundleID != "com.c" {
+		t.Fatalf("unexpected page 2 result: %+v", page2)
+	}
+	if got := store.calls.Load(); got != 1 {
+		t.Fatalf("expected page 2 to hit snapshot cache with 1 upstream call, got %d", got)
+	}
+
+	app.invalidateOwnedAppsCache("acc-1")
+	if _, err := listPurchasedPageContext(context.Background(), app, "acc-1", store, 2, 2); err != nil {
+		t.Fatalf("page 2 after invalidation error = %v", err)
+	}
+	if got := store.calls.Load(); got != 2 {
+		t.Fatalf("expected cache invalidation to trigger a fresh fetch, got %d calls", got)
+	}
+}
+
+type failingSinfTestStore struct {
+	pkgDownloadTestStore
+	replicateErr error
+}
+
+func (s *failingSinfTestStore) ReplicateSinf(appstore.ReplicateSinfInput) error {
+	s.replicateCalls++
+	return s.replicateErr
+}
+
+func TestDownloadFromStoreRemovesIPAWhenReplicateSinfFails(t *testing.T) {
+	dir := t.TempDir()
+	app := NewApp()
+	app.dataDirOverride = dir
+	app.accountMu.Lock()
+	app.accounts = accountRegistry{
+		ActiveAccountID: "acc-sinf",
+		Accounts:        []storedAccount{{ID: "acc-sinf", Email: "user@example.com", LastUsed: 1}},
+	}
+	app.syncCachedAccountLocked()
+	app.accountMu.Unlock()
+
+	ipaPath := filepath.Join(dir, "Broken.ipa")
+	if err := os.WriteFile(ipaPath, []byte("unsigned-ipa"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := &failingSinfTestStore{
+		pkgDownloadTestStore: pkgDownloadTestStore{destinationPath: ipaPath},
+		replicateErr:         errors.New("sinf injection failed"),
+	}
+	app.storeMu.Lock()
+	app.storeSessions = map[storeSessionKey]appstore.AppStore{
+		app.currentStoreSessionKey("acc-sinf", false): fake,
+	}
+	app.storeMu.Unlock()
+
+	_, err := app.downloadFromStore(context.Background(), "acc-sinf", "com.example.broken", 200, "1", dir, "iphone", false, nil)
+	if err == nil {
+		t.Fatal("expected error when ReplicateSinf fails")
+	}
+	if _, statErr := os.Stat(ipaPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected unsigned IPA to be removed on ReplicateSinf failure, stat err=%v", statErr)
+	}
+}
+
+func TestStartSlottedCommandContextIsolatesSlots(t *testing.T) {
+	app := NewApp()
+
+	searchCtx1, cleanupSearch1 := app.startSlottedCommandContext("search")
+	defer cleanupSearch1()
+	versionsCtx, cleanupVersions := app.startSlottedCommandContext("versions")
+	defer cleanupVersions()
+
+	searchCtx2, cleanupSearch2 := app.startSlottedCommandContext("search")
+	defer cleanupSearch2()
+
+	if searchCtx1.Err() == nil {
+		t.Fatal("new search context should cancel previous search context in the same slot")
+	}
+	if versionsCtx.Err() != nil {
+		t.Fatalf("versions slot must not be canceled by search slot, got %v", versionsCtx.Err())
+	}
+	if searchCtx2.Err() != nil {
+		t.Fatalf("latest search context should remain active, got %v", searchCtx2.Err())
+	}
+
+	app.cancelStoreCommands()
+	if searchCtx2.Err() == nil || versionsCtx.Err() == nil {
+		t.Fatal("cancelStoreCommands must cancel all active slotted contexts")
 	}
 }

@@ -65,6 +65,7 @@ func (a *App) shutdown(ctx context.Context) {
 
 	waitForTaskChannels(waitChans, 3*time.Second)
 	_ = a.flushVersionMetadataCache()
+	a.invalidateOwnedAppsCache("")
 	a.invalidateStoreSessions("")
 }
 

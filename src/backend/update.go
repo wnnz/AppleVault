@@ -6,13 +6,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	AppVersion       = "1.7.0"
+	AppVersion       = "1.8.0"
 	latestReleaseAPI = "https://api.github.com/repos/wnnz/AppleVault/releases/latest"
 	maxReleaseBody   = 1 << 20
 )
@@ -20,10 +21,27 @@ const (
 var AppDisplayVersion = displayVersion(AppVersion)
 
 func displayVersion(v string) string {
-	return strings.TrimSuffix(strings.TrimSpace(v), ".0")
+	trimmed := strings.TrimSpace(v)
+	parts := strings.Split(trimmed, ".")
+	if len(parts) == 3 && parts[2] == "0" {
+		return parts[0] + "." + parts[1]
+	}
+	return trimmed
 }
 
 func (a *App) GetAppVersion() string { return AppDisplayVersion }
+
+func sanitizeHTTPSReleaseURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" {
+		return ""
+	}
+	return parsed.String()
+}
 
 func (a *App) CheckForUpdates() (UpdateInfo, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -82,7 +100,7 @@ func (a *App) CheckForUpdates() (UpdateInfo, error) {
 	return UpdateInfo{
 		CurrentVersion: AppVersion, LatestVersion: latest,
 		Available: isVersionNewer(latest, AppVersion), ReleaseName: release.Name,
-		ReleaseNotes: release.Body, ReleaseURL: release.HTMLURL, PublishedAt: release.PublishedAt,
+		ReleaseNotes: release.Body, ReleaseURL: sanitizeHTTPSReleaseURL(release.HTMLURL), PublishedAt: release.PublishedAt,
 	}, nil
 }
 

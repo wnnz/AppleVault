@@ -230,3 +230,48 @@ func TestFinishDownloadTaskPreservesInterruptedAndRemovedSpeed(t *testing.T) {
 		t.Fatalf("expected 账号已移除 speed preserved, got %+v", removed)
 	}
 }
+
+func TestClearCompletedDownloadTasksPreservesFailedAndCanceled(t *testing.T) {
+	app := NewApp()
+	app.dataDirOverride = t.TempDir()
+
+	pending := newDownloadTask("acc1", "t-pending", "P", "com.p", 1, "1.0", "1", "1 MB", "iphone")
+	downloading := newDownloadTask("acc1", "t-dl", "D", "com.d", 2, "1.0", "2", "1 MB", "iphone")
+	downloading.Status = "downloading"
+	completed := newDownloadTask("acc1", "t-done", "C", "com.c", 3, "1.0", "3", "1 MB", "iphone")
+	completed.Status = "completed"
+	errored := newDownloadTask("acc1", "t-err", "E", "com.e", 4, "1.0", "4", "1 MB", "iphone")
+	errored.Status = "error"
+	canceled := newDownloadTask("acc1", "t-cancel", "X", "com.x", 5, "1.0", "5", "1 MB", "iphone")
+	canceled.Status = "canceled"
+
+	app.tasksMu.Lock()
+	app.tasks = []*DownloadTask{pending, downloading, completed, errored, canceled}
+	app.tasksMu.Unlock()
+
+	app.ClearCompletedDownloadTasks()
+
+	remaining := app.GetDownloadTasks()
+	if len(remaining) != 4 {
+		t.Fatalf("expected 4 non-completed tasks to remain, got %d (%+v)", len(remaining), remaining)
+	}
+	for _, task := range remaining {
+		if task.Status == "completed" {
+			t.Fatalf("completed task should have been cleared: %+v", task)
+		}
+	}
+}
+
+func TestHasActiveDuplicateTaskNormalizesPlatformCase(t *testing.T) {
+	app := NewApp()
+	existing := newDownloadTask("acc1", "t1", "WeChat", "com.tencent.xin", 100, "8.0.50", "800", "200 MB", "iPhone")
+
+	app.tasksMu.Lock()
+	defer app.tasksMu.Unlock()
+	app.tasks = []*DownloadTask{existing}
+
+	candidate := newDownloadTask("acc1", "t2", "WeChat", "com.tencent.xin", 100, "8.0.50", "800", "200 MB", " iphone ")
+	if !app.hasActiveDuplicateLocked(candidate) {
+		t.Fatal("expected platform comparison to ignore case and whitespace")
+	}
+}

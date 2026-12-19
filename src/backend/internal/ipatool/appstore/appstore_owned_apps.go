@@ -31,6 +31,7 @@ type OwnedAppsInput struct {
 	Page     int
 	Limit    int
 	Platform Platform
+	All      bool
 }
 
 type OwnedAppsOutput struct {
@@ -87,7 +88,10 @@ func (t *appstore) OwnedApps(input OwnedAppsInput) (OwnedAppsOutput, error) {
 	}
 
 	apps = ownedAppsSortedByPurchaseDate(apps)
-	pageApps := ownedAppsPage(apps, input.Page, input.Limit)
+	pageApps := apps
+	if !input.All {
+		pageApps = ownedAppsPage(apps, input.Page, input.Limit)
+	}
 	output := OwnedAppsOutput{
 		Count:      len(pageApps),
 		TotalCount: len(apps),

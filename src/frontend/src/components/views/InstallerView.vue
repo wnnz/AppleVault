@@ -84,7 +84,7 @@
     <AppCard class="clean-card mt-4 installer-action-banner">
       <div class="installer-action-info">
         <div class="action-banner-title">
-          {{ !selectedIPAPath ? '请先选择待安装的 IPA 文件' : (!selectedDeviceUDID ? '请选择目标苹果设备' : (ipaInspection && !ipaInspection.compatible ? 'IPA 与所选设备不兼容' : '就绪，可以开始安装')) }}
+          {{ !selectedIPAPath ? '请先选择待安装的 IPA 文件' : (!selectedDeviceUDID ? '请选择目标苹果设备' : (ipaInspectionError ? 'IPA 检查失败，请重新选择安装包' : (ipaInspection && !ipaInspection.compatible ? 'IPA 与所选设备不兼容' : '就绪，可以开始安装'))) }}
         </div>
         <div class="action-banner-desc">本工具下载的正版 IPA 需安装至登录了相同 Apple ID 的设备上，未签名包将无法被系统接受。</div>
       </div>
@@ -101,7 +101,7 @@
         <AppButton
           type="primary"
           size="large"
-          :disabled="!selectedIPAPath || !selectedDeviceUDID || isLoadingDevices || isInspectingIPA || !!(ipaInspection && !ipaInspection.compatible)"
+          :disabled="!selectedIPAPath || !selectedDeviceUDID || isLoadingDevices || isInspectingIPA || !!ipaInspectionError || !!(ipaInspection && !ipaInspection.compatible)"
           :loading="isInstallingIPA"
           class="install-submit-btn"
           @click="handleInstallIPA"
@@ -310,6 +310,7 @@ defineExpose({
   devices,
   selectedDeviceUDID,
   ipaInspection,
+  isInstallingIPA,
   useIPAPath,
   loadConnectedDevices
 })

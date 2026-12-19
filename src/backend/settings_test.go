@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -347,5 +348,64 @@ func TestGetRecentLogsBuffersStartupLogs(t *testing.T) {
 	again := app.GetRecentLogs()
 	if again[0] == "mutated-by-caller" {
 		t.Fatal("GetRecentLogs must return a defensive copy")
+	}
+}
+
+func TestPreparePersistedSettingsRefusesPlaintextFallbackWhenProtectionFails(t *testing.T) {
+	origSupported := secretProtectionSupportedFunc
+	origProtect := protectSecretFunc
+	t.Cleanup(func() {
+		secretProtectionSupportedFunc = origSupported
+		protectSecretFunc = origProtect
+	})
+
+	secretProtectionSupportedFunc = func() bool { return true }
+	protectSecretFunc = func(string) (string, error) { return "", errors.New("dpapi unavailable") }
+
+	app := NewApp()
+	app.dataDirOverride = t.TempDir()
+
+	if err := app.SetKeychainPassphrase("top-secret-pass"); err == nil {
+		t.Fatal("expected SetKeychainPassphrase to fail when secret protection fails")
+	}
+	if got := app.GetSettings().KeychainPassphrase; got != "" {
+		t.Fatalf("expected KeychainPassphrase rollback to empty, got %q", got)
+	}
+	if raw, err := os.ReadFile(app.getSettingsFilePath()); err == nil && strings.Contains(string(raw), "top-secret-pass") {
+		t.Fatalf("plaintext passphrase must never be written to settings.json: %s", string(raw))
+	}
+
+	// 验证 SaveSettings 在持久化失败时也回滚内存状态
+	protectSecretFunc = func(s string) (string, error) { return "enc:" + s, nil }
+	if err := app.SetKeychainPassphrase("valid-secret"); err != nil {
+		t.Fatalf("unexpected error setting passphrase: %v", err)
+	}
+	protectSecretFunc = func(string) (string, error) { return "", errors.New("dpapi failed") }
+	if err := app.SaveSettings(Settings{DefaultPlatform: "ipad"}); err == nil {
+		t.Fatal("expected SaveSettings to fail when secret protection fails")
+	}
+	if got := app.GetSettings().DefaultPlatform; got != "iphone" {
+		t.Fatalf("expected DefaultPlatform rollback to iphone, got %q", got)
+	}
+}
+
+func TestSanitizeAccountDirRejectsTraversalAndControlChars(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"", "default"},
+		{"   ", "default"},
+		{"..", "default"},
+		{"...", "default"},
+		{"../evil", "__evil"},
+		{"a/b\\c:d", "a_b_c_d"},
+		{"user@example.com.", "user@example.com"},
+		{"foo\x00\nbar", "foo__bar"},
+	}
+	for _, tc := range tests {
+		if got := sanitizeAccountDir(tc.input); got != tc.want {
+			t.Errorf("sanitizeAccountDir(%q) = %q, want %q", tc.input, got, tc.want)
+		}
 	}
 }

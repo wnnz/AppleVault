@@ -2,7 +2,7 @@
 
 > 项目开源地址：[https://github.com/wnnz/AppleVault](https://github.com/wnnz/AppleVault)
 
-**果仓助手 (AppleVault)** 是一款专为 Windows 用户打造的现代化 Apple App Store 正版应用与历史版本下载管理工具，界面清新简约，支持将正版应用包直接安装至 iPhone / iPad 设备。
+**果仓助手 (AppleVault)** 是一款支持 **Windows 与 macOS** 的现代化 Apple App Store 正版应用与历史版本下载管理工具，界面清新简约，支持将正版应用包直接安装至 iPhone / iPad 设备。
 
 ---
 
@@ -14,9 +14,9 @@
 - **👥 多账号灵活切换**：支持多 Apple ID 登录与一键无缝切换，支持按账号独立管理、清理凭据，并具备本地钥匙串密码保护。
 - **✅ 可靠下载校验**：支持安全断点续传，并通过下载哈希与 ZIP CRC 校验避免使用损坏的 IPA。
 - **🔄 自动检查更新**：启动时每日检查一次 GitHub Releases，也可在“关于软件”中一键手动检查最新发布版本。
-- **📁 账号隔离归档**：下载的 IPA 安装包会自动按当前登录的 Apple ID 独立建立文件夹归档（`data/downloads/账号标识/`），井井有条。
+- **📁 账号隔离归档**：下载的 IPA 安装包会自动按当前登录的 Apple ID 独立建立文件夹归档（Windows 位于 `data/downloads/账号标识/`，macOS 位于 `~/Library/Application Support/AppleVault/downloads/账号标识/`），井井有条。
 - **🎨 纸间手绘与现代极简双风格**：采用同源实心九宫格手绘美学与现代 Apple 极简两种设计风格，支持自由切换，侧边栏导航开阔自然。
-- **⚡ 纯净绿色便携**：无需安装，解压即用，所有个人数据与配置文件均存放在程序自身的目录中，不写注册表，随时随地随身携带。
+- **⚡ 轻量易用**：Windows 提供纯净免安装绿色便携包（不写注册表）；macOS 提供 Apple Silicon / Intel 通用（Universal）`.dmg` 与 `.zip` 应用包。
 
 ---
 
@@ -73,12 +73,17 @@
 ## 🚀 快速上手
 
 ### 运行环境要求
-- **系统要求**：Windows 10 / Windows 11 (64位)
-- **设备驱动**：已安装 Apple 设备通信驱动（可通过电脑安装官方 iTunes 或 Apple Devices 获得）
+- **Windows**：Windows 10 / Windows 11（64 位）；需安装 Apple 设备通信驱动（可通过安装官方 iTunes 或 Apple Devices 获得）
+- **macOS**：macOS 11 及以上（Apple Silicon 与 Intel 通用 Universal 应用包），系统原生支持 iOS 设备通信
 - **网络条件**：若连接 Apple App Store 接口较慢，可在「系统设置」中开启本地网络代理
 
 ### 使用步骤
-1. **解压与启动**：下载发布压缩包后解压到任意文件夹，双击运行 `AppleVault.exe`。
+1. **安装与启动**：
+   - **Windows**：下载发布压缩包后解压到任意文件夹，双击运行 `AppleVault.exe`。
+   - **macOS**：下载 `.dmg`（或 `.zip`）后将 `AppleVault.app` 拖入「应用程序（Applications）」文件夹打开。若 macOS 提示“AppleVault 已损坏”或“无法验证开发者”（未经过 Apple 公证），请在终端执行以下命令后重新打开：
+     ```bash
+     sudo xattr -cr /Applications/AppleVault.app
+     ```
 2. **登录账号**：在「账号中心」输入您的 Apple ID 邮箱与密码；若开启了双重认证，在手机弹出的提示中确认后输入 6 位验证码即可完成登录。
 3. **搜索并下载**：在「应用搜索」中找到心仪的应用，或在「历史版本」中找到指定的历史版本，点击下载。
 4. **安装到设备**：
@@ -96,6 +101,7 @@ AppleVault/
 │   ├── main.go              # Wails 应用入口
 │   ├── backend/             # Go 后端实现与测试
 │   └── frontend/            # Vue 前端源码及 Wails 绑定
+├── scripts/                 # Windows / macOS 打包与版本同步脚本
 ├── tools/                   # 设备管理所需的外部工具
 ├── build/                   # Wails 资源与发布产物
 ├── docs/                    # 项目文档和截图
@@ -107,27 +113,27 @@ AppleVault/
 
 ---
 
-## 📂 便携目录结构
+## 📂 数据目录结构
 
-本程序为纯净免安装设计，所有数据和依赖均在同一目录下：
-
-```text
-AppleVault/
-├── AppleVault.exe            # 软件主程序
-├── tools/                    # 外部运行依赖工具
-│   └── ios.exe               # 苹果设备检测与安装支持
-└── data/                     # 运行时自动生成的全量数据目录
-    ├── settings.json         # 软件偏好与代理配置
-    ├── tasks.json            # 下载任务记录
-    └── downloads/            # IPA 安装包下载保存目录（按账号自动归档）
-        └── 您的AppleID/       # 对应账号专属下载目录
-```
+- **Windows（纯净免安装便携模式）**：所有数据和依赖均存放在程序同级目录下：
+  ```text
+  AppleVault/
+  ├── AppleVault.exe            # 软件主程序
+  ├── tools/                    # 外部运行依赖工具
+  │   └── ios.exe               # 苹果设备检测与安装支持
+  └── data/                     # 运行时自动生成的全量数据目录
+      ├── settings.json         # 软件偏好与代理配置
+      ├── tasks.json            # 下载任务记录
+      └── downloads/            # IPA 安装包下载保存目录（按账号自动归档）
+          └── 您的AppleID/       # 对应账号专属下载目录
+  ```
+- **macOS**：内置工具打包于 `AppleVault.app/Contents/Resources/tools/ios`，运行数据默认存放在 `~/Library/Application Support/AppleVault/`。
 
 ---
 
 ## 📜 致谢与免责声明
 
 - App Store 模块衍生自 MIT 许可的 [majd/ipatool](https://github.com/majd/ipatool)，已按 AppleVault 的调用方式移植为进程内 Go 实现；版权与许可证见 `third_party/ipatool-LICENSE.txt`。
-- 苹果设备检测与安装功能由 [danielpaulus/go-ios](https://github.com/danielpaulus/go-ios) 提供支持。
+- 苹果设备检测与安装功能由 MIT 许可的 [danielpaulus/go-ios](https://github.com/danielpaulus/go-ios) 提供支持；版权与许可证见 `third_party/go-ios-LICENSE.txt`。
 - 本项目仅为第三方独立开源图形界面工具，所有应用包均来自 Apple 官方服务器，与 Apple Inc. 无任何官方隶属、赞助或合作关系。
 - 使用本项目下载应用请遵守 Apple 开发者协议及相关法律法规，请勿用于商业传播或侵权用途。

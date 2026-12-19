@@ -3,7 +3,9 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"AppleVault/src/backend/internal/ipatool/appstore"
@@ -240,5 +242,81 @@ func TestRemoveAccountCancelsOwnTasksBeforeOtherAccounts(t *testing.T) {
 	}
 	if task2.Status != "downloading" {
 		t.Fatalf("other account task should stay downloading, got %+v", task2)
+	}
+}
+
+func TestCleanupAccountCredentialsRemovesLegacyFiles(t *testing.T) {
+	app := NewApp()
+	app.dataDirOverride = t.TempDir()
+
+	configDir, _ := app.accountStorage(legacyAccountID, true)
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	removedFiles := []string{ipatoolCookieFile, "account", "kbsync-v1", "anisette-v4", "kbsync_cache"}
+	for _, name := range removedFiles {
+		if err := os.WriteFile(filepath.Join(configDir, name), []byte("secret"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keepPath := filepath.Join(configDir, "unrelated.txt")
+	if err := os.WriteFile(keepPath, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	app.cleanupAccountCredentials(legacyAccountID, true)
+
+	for _, name := range removedFiles {
+		if _, err := os.Stat(filepath.Join(configDir, name)); !os.IsNotExist(err) {
+			t.Fatalf("expected legacy credential file %q to be removed, stat err=%v", name, err)
+		}
+	}
+	if _, err := os.Stat(keepPath); err != nil {
+		t.Fatalf("unrelated file should remain untouched: %v", err)
+	}
+}
+
+func TestRemoveAccountConcurrentDoesNotPanic(t *testing.T) {
+	app := NewApp()
+	app.dataDirOverride = t.TempDir()
+
+	app.accountMu.Lock()
+	app.accounts = accountRegistry{
+		ActiveAccountID: "only",
+		Accounts:        []storedAccount{{ID: "only", Email: "only@example.com", LastUsed: 1}},
+	}
+	app.syncCachedAccountLocked()
+	if err := app.saveAccountsLocked(); err != nil {
+		app.accountMu.Unlock()
+		t.Fatal(err)
+	}
+	app.accountMu.Unlock()
+
+	start := make(chan struct{})
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			_, errs[idx] = app.RemoveAccount("only")
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	successCount := 0
+	for _, err := range errs {
+		if err == nil {
+			successCount++
+		}
+	}
+	if successCount != 1 {
+		t.Fatalf("expected exactly one concurrent RemoveAccount to succeed, got %d (errs=%v)", successCount, errs)
+	}
+	if got := app.GetAccounts(); len(got) != 0 {
+		t.Fatalf("expected empty account list after removal, got %+v", got)
 	}
 }

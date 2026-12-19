@@ -49,7 +49,8 @@ func (a *App) Login(email, password, authCode string) (output LoginResult, resul
 		}
 		a.writeDiagnostic("login.complete", fields)
 	}()
-	ctx := a.startCommandContext()
+	ctx, cleanup := a.startSlottedCommandContext("login")
+	defer cleanup()
 	store, storageID, legacy, err := a.newAppStoreForLogin(ctx, email)
 	if err != nil {
 		return LoginResult{ErrorMessage: err.Error()}, nil
@@ -77,7 +78,8 @@ func (a *App) Login(email, password, authCode string) (output LoginResult, resul
 }
 
 func (a *App) Search(term string, limit int, platformValue string) (SearchResult, error) {
-	ctx := a.startCommandContext()
+	ctx, cleanup := a.startSlottedCommandContext("search")
+	defer cleanup()
 	store, err := a.sharedAppStore()
 	if err != nil {
 		return SearchResult{}, err
@@ -103,8 +105,17 @@ func (a *App) Search(term string, limit int, platformValue string) (SearchResult
 	return SearchResult{Count: result.Count, Apps: mapStoreApps(result.Results)}, nil
 }
 
-func (a *App) ListVersions(bundleID string, appID int64) (output VersionsResult, resultErr error) {
-	a.writeDiagnostic("history.start", map[string]interface{}{"bundle_id": bundleID, "app_id": appID})
+func (a *App) ListVersions(bundleID string, appID int64, platformValue string) (output VersionsResult, resultErr error) {
+	var platform appstore.Platform
+	if strings.TrimSpace(platformValue) != "" {
+		var parseErr error
+		platform, parseErr = parseStorePlatform(platformValue)
+		if parseErr != nil {
+			return VersionsResult{}, parseErr
+		}
+	}
+
+	a.writeDiagnostic("history.start", map[string]interface{}{"bundle_id": bundleID, "app_id": appID, "platform": string(platform)})
 	defer func() {
 		fields := map[string]interface{}{"success": output.Success, "count": len(output.ExternalVersionIdentifiers)}
 		if resultErr != nil {
@@ -112,9 +123,12 @@ func (a *App) ListVersions(bundleID string, appID int64) (output VersionsResult,
 		}
 		a.writeDiagnostic("history.complete", fields)
 	}()
+
+	ctx, cleanup := a.startSlottedCommandContext("versions")
+	defer cleanup()
+
 	var lastErr error
 	for attempt := 1; attempt <= 3; attempt++ {
-		ctx := a.startCommandContext()
 		store, err := a.sharedAppStore()
 		if err != nil {
 			return VersionsResult{}, err
@@ -123,12 +137,12 @@ func (a *App) ListVersions(bundleID string, appID int64) (output VersionsResult,
 		accountID := a.activeAccountID()
 		var resolvedApp appstore.App
 		result, err := withAccountRetryContext(ctx, a, accountID, store, func(account appstore.Account) (appstore.ListVersionsOutput, error) {
-			item, err := a.resolveStoreAppCached(ctx, store, account, bundleID, appID, "", false)
+			item, err := a.resolveStoreAppCached(ctx, store, account, bundleID, appID, platform, false)
 			if err != nil {
 				return appstore.ListVersionsOutput{}, err
 			}
 			resolvedApp = item
-			return store.ListVersions(appstore.ListVersionsInput{Context: ctx, Account: account, App: item})
+			return store.ListVersions(appstore.ListVersionsInput{Context: ctx, Account: account, App: item, Platform: platform})
 		})
 		if err == nil {
 			identifiers := result.ExternalVersionIdentifiers
@@ -177,9 +191,18 @@ func isRetryableAppleResponse(err error) bool {
 		strings.Contains(message, "invalid response")
 }
 
-func (a *App) GetVersionMetadata(bundleID, versionID string, appID int64) (VersionMetadataResult, error) {
+func (a *App) GetVersionMetadata(bundleID, versionID string, appID int64, platformValue string) (VersionMetadataResult, error) {
 	if cached, ok := a.getCachedVersionMetadata(bundleID, appID, versionID); ok {
 		return cached, nil
+	}
+
+	var platform appstore.Platform
+	if strings.TrimSpace(platformValue) != "" {
+		var parseErr error
+		platform, parseErr = parseStorePlatform(platformValue)
+		if parseErr != nil {
+			return VersionMetadataResult{}, parseErr
+		}
 	}
 
 	parentCtx, cleanup := a.startPurchaseCommandContext()
@@ -195,12 +218,12 @@ func (a *App) GetVersionMetadata(bundleID, versionID string, appID int64) (Versi
 	accountID := a.activeAccountID()
 	var resolvedApp appstore.App
 	result, err := withAccountRetryContext(ctx, a, accountID, store, func(account appstore.Account) (appstore.GetVersionMetadataOutput, error) {
-		item, err := a.resolveStoreAppCached(ctx, store, account, bundleID, appID, "", false)
+		item, err := a.resolveStoreAppCached(ctx, store, account, bundleID, appID, platform, false)
 		if err != nil {
 			return appstore.GetVersionMetadataOutput{}, err
 		}
 		resolvedApp = item
-		return store.GetVersionMetadata(appstore.GetVersionMetadataInput{Context: ctx, Account: account, App: item, VersionID: versionID})
+		return store.GetVersionMetadata(appstore.GetVersionMetadataInput{Context: ctx, Account: account, App: item, VersionID: versionID, Platform: platform})
 	})
 	if err != nil {
 		return VersionMetadataResult{}, err
@@ -241,7 +264,8 @@ func (a *App) Purchase(bundleID, platformValue string) (PurchaseResult, error) {
 	if err != nil {
 		return PurchaseResult{}, err
 	}
-	ctx := a.startCommandContext()
+	ctx, cleanup := a.startPurchaseCommandContext()
+	defer cleanup()
 	store, err := a.sharedAppStore()
 	if err != nil {
 		return PurchaseResult{}, err
@@ -263,6 +287,9 @@ func (a *App) Purchase(bundleID, platformValue string) (PurchaseResult, error) {
 	})
 	if err != nil {
 		return PurchaseResult{}, err
+	}
+	if !alreadyOwned {
+		a.invalidateOwnedAppsCache(accountID)
 	}
 	return PurchaseResult{AlreadyOwned: alreadyOwned, Success: true}, nil
 }
@@ -291,7 +318,33 @@ func listPurchasedPage(store appstore.AppStore, page, limit int) (PurchasedResul
 	return listPurchasedPageContext(context.Background(), nil, "", store, page, limit)
 }
 
+func sliceOwnedAppsPage(apps []appstore.App, page, limit int) []appstore.App {
+	if page < 1 || limit < 1 {
+		return []appstore.App{}
+	}
+	start := (page - 1) * limit
+	if start >= len(apps) {
+		return []appstore.App{}
+	}
+	end := start + limit
+	if end > len(apps) {
+		end = len(apps)
+	}
+	return apps[start:end]
+}
+
 func listPurchasedPageContext(ctx context.Context, app *App, accountID string, store appstore.AppStore, page, limit int) (PurchasedResult, error) {
+	if app != nil && accountID != "" {
+		apps, err := app.loadOwnedAppsSnapshot(ctx, accountID, store, page == 1)
+		if err != nil {
+			return PurchasedResult{}, err
+		}
+		pageApps := sliceOwnedAppsPage(apps, page, limit)
+		return PurchasedResult{
+			Count: len(pageApps), TotalCount: len(apps), Page: page, Apps: mapStoreApps(pageApps),
+		}, nil
+	}
+
 	result, err := withAccountRetryContext(ctx, app, accountID, store, func(account appstore.Account) (appstore.OwnedAppsOutput, error) {
 		out, err := store.OwnedApps(appstore.OwnedAppsInput{Context: ctx, Account: account, Page: page, Limit: limit})
 		if err == nil && app != nil {

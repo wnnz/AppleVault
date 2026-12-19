@@ -226,3 +226,19 @@ func TestInstallCommandContextIsolatedAndNonReentrant(t *testing.T) {
 	}
 	nextCleanup()
 }
+
+func TestParseDeviceListHandlesLeadingLogLines(t *testing.T) {
+	output := strings.Join([]string{
+		`{"level":"info","msg":"starting usbmuxd scan"}`,
+		`warning: transient tunnel notice`,
+		`{"deviceList":[{"Udid":"00008130-000123456789001E","ProductName":"测试 iPad","ProductType":"iPad16,2","ProductVersion":"18.5","ConnectionType":"USB"}]}`,
+	}, "\n")
+
+	devices, err := parseDeviceList(output)
+	if err != nil {
+		t.Fatalf("parseDeviceList() error = %v", err)
+	}
+	if len(devices) != 1 || devices[0].UDID != "00008130-000123456789001E" || devices[0].Name != "测试 iPad" {
+		t.Fatalf("unexpected devices parsed from multiline output: %+v", devices)
+	}
+}

@@ -1,8 +1,14 @@
 <template>
-  <DialogRoot :open="modelValue" @update:open="emit('update:modelValue', $event)">
+  <DialogRoot :open="modelValue" @update:open="onOpenChange">
     <DialogPortal>
       <DialogOverlay class="app-dialog-overlay" />
-      <DialogContent class="app-dialog-content" v-bind="$attrs" @escape-key-down="onEscape">
+      <DialogContent
+        class="app-dialog-content"
+        v-bind="$attrs"
+        @escape-key-down="onBlockedDismiss"
+        @pointer-down-outside="onBlockedDismiss"
+        @interact-outside="onBlockedDismiss"
+      >
         <DialogTitle class="app-dialog-title">{{ title }}</DialogTitle>
         <DialogDescription v-if="description" class="app-dialog-description">{{ description }}</DialogDescription>
         <slot />
@@ -16,7 +22,11 @@ import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRo
 defineOptions({ inheritAttrs: false })
 const props = withDefaults(defineProps<{ modelValue: boolean; title: string; description?: string; maskClosable?: boolean }>(), { description: '', maskClosable: true })
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
-function onEscape(event: Event) { if (!props.maskClosable) event.preventDefault() }
+function onBlockedDismiss(event: Event) { if (!props.maskClosable) event.preventDefault() }
+function onOpenChange(open: boolean) {
+  if (!open && !props.maskClosable) return
+  emit('update:modelValue', open)
+}
 </script>
 
 <style>

@@ -401,10 +401,15 @@ func (a *App) refreshAccountShared(ctx context.Context, accountID string, store 
 		ctx = context.Background()
 	}
 	if accountID == "" {
-		return refreshAccount(ctx, store, expired)
+		account, err := refreshAccount(ctx, store, expired)
+		if err == nil {
+			a.addDiagnosticSecrets(account.Email, account.Password, account.PasswordToken, account.DirectoryServicesID)
+		}
+		return account, err
 	}
 
 	if info, err := store.AccountInfo(); err == nil && info.Account.PasswordToken != "" && info.Account.PasswordToken != expired.PasswordToken {
+		a.addDiagnosticSecrets(info.Account.Email, info.Account.Password, info.Account.PasswordToken, info.Account.DirectoryServicesID)
 		return info.Account, nil
 	}
 
@@ -427,6 +432,7 @@ func (a *App) refreshAccountShared(ctx context.Context, accountID string, store 
 
 	if info, err := store.AccountInfo(); err == nil && info.Account.PasswordToken != "" && info.Account.PasswordToken != expired.PasswordToken {
 		a.tokenRefreshMu.Unlock()
+		a.addDiagnosticSecrets(info.Account.Email, info.Account.Password, info.Account.PasswordToken, info.Account.DirectoryServicesID)
 		return info.Account, nil
 	}
 
@@ -434,16 +440,143 @@ func (a *App) refreshAccountShared(ctx context.Context, accountID string, store 
 	a.tokenRefreshing[accountID] = call
 	a.tokenRefreshMu.Unlock()
 
-	account, err := refreshAccount(ctx, store, expired)
+	go func() {
+		// Use an independent timeout context so canceling one foreground request
+		// does not fail concurrent background downloads sharing this refresh.
+		refreshCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		account, err := refreshAccount(refreshCtx, store, expired)
+		if err == nil {
+			a.addDiagnosticSecrets(account.Email, account.Password, account.PasswordToken, account.DirectoryServicesID)
+		}
+		a.tokenRefreshMu.Lock()
+		if a.tokenRefreshing[accountID] == call {
+			delete(a.tokenRefreshing, accountID)
+		}
+		call.account = account
+		call.err = err
+		close(call.done)
+		a.tokenRefreshMu.Unlock()
+	}()
 
-	a.tokenRefreshMu.Lock()
-	delete(a.tokenRefreshing, accountID)
-	call.account = account
-	call.err = err
+	select {
+	case <-call.done:
+		if call.err != nil {
+			return appstore.Account{}, call.err
+		}
+		return call.account, nil
+	case <-ctx.Done():
+		return appstore.Account{}, ctx.Err()
+	}
+}
+
+const ownedAppsCacheTTL = 5 * time.Minute
+
+type cachedOwnedAppsEntry struct {
+	apps      []appstore.App
+	expiresAt time.Time
+}
+
+type ownedAppsLoadCall struct {
+	done chan struct{}
+	apps []appstore.App
+	err  error
+}
+
+func (a *App) invalidateOwnedAppsCache(accountID string) {
+	a.ownedAppsMu.Lock()
+	defer a.ownedAppsMu.Unlock()
+	if accountID == "" {
+		clear(a.ownedAppsCache)
+		clear(a.ownedAppsLoading)
+		return
+	}
+	delete(a.ownedAppsCache, accountID)
+	delete(a.ownedAppsLoading, accountID)
+}
+
+func (a *App) loadOwnedAppsSnapshot(ctx context.Context, accountID string, store appstore.AppStore, forceRefresh bool) ([]appstore.App, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	now := time.Now()
+
+	a.ownedAppsMu.Lock()
+	if a.ownedAppsCache == nil {
+		a.ownedAppsCache = make(map[string]cachedOwnedAppsEntry)
+	}
+	if a.ownedAppsLoading == nil {
+		a.ownedAppsLoading = make(map[string]*ownedAppsLoadCall)
+	}
+	if !forceRefresh {
+		if entry, ok := a.ownedAppsCache[accountID]; ok && now.Before(entry.expiresAt) {
+			apps := append([]appstore.App(nil), entry.apps...)
+			a.ownedAppsMu.Unlock()
+			return apps, nil
+		}
+		if inFlight, ok := a.ownedAppsLoading[accountID]; ok {
+			a.ownedAppsMu.Unlock()
+			select {
+			case <-inFlight.done:
+				if inFlight.err != nil {
+					return nil, inFlight.err
+				}
+				return append([]appstore.App(nil), inFlight.apps...), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+	}
+
+	call := &ownedAppsLoadCall{done: make(chan struct{})}
+	a.ownedAppsLoading[accountID] = call
+	a.ownedAppsMu.Unlock()
+
+	result, err := withAccountRetryContext(ctx, a, accountID, store, func(account appstore.Account) (appstore.OwnedAppsOutput, error) {
+		out, fetchErr := store.OwnedApps(appstore.OwnedAppsInput{
+			Context: ctx,
+			Account: account,
+			Page:    1,
+			Limit:   appstore.MaxOwnedAppsLimit,
+			All:     true,
+		})
+		if fetchErr == nil {
+			for _, item := range out.Results {
+				a.rememberLookupApp(account.StoreFront, "", item)
+				for _, p := range item.Platforms {
+					if p != "" && p != appstore.PlatformUnknown {
+						a.rememberLookupApp(account.StoreFront, p, item)
+					}
+				}
+			}
+		}
+		return out, fetchErr
+	})
+
+	a.ownedAppsMu.Lock()
+	isCurrent := a.ownedAppsLoading[accountID] == call
+	if isCurrent {
+		delete(a.ownedAppsLoading, accountID)
+	}
+	if err == nil {
+		appsCopy := append([]appstore.App(nil), result.Results...)
+		if isCurrent {
+			a.ownedAppsCache[accountID] = cachedOwnedAppsEntry{
+				apps:      appsCopy,
+				expiresAt: time.Now().Add(ownedAppsCacheTTL),
+			}
+		}
+		call.apps = appsCopy
+	} else {
+		call.err = err
+	}
 	close(call.done)
-	a.tokenRefreshMu.Unlock()
+	a.ownedAppsMu.Unlock()
 
-	return account, err
+	if err != nil {
+		return nil, err
+	}
+	return append([]appstore.App(nil), call.apps...), nil
 }
 
 func withAccountRetry[T any](store appstore.AppStore, operation func(appstore.Account) (T, error)) (T, error) {
@@ -660,14 +793,27 @@ func (a *App) downloadFromStore(ctx context.Context, accountID, bundleID string,
 				case <-ticker.C:
 					state := bar.State()
 					var total int64
-					if state.CurrentPercent > 0 && !math.IsInf(state.CurrentPercent, 0) && state.CurrentBytes > 0 {
-						total = int64(math.Round(state.CurrentBytes / state.CurrentPercent))
+					percent := 0
+					if !math.IsNaN(state.CurrentPercent) && !math.IsInf(state.CurrentPercent, 0) {
+						if state.CurrentPercent > 0 && state.CurrentBytes > 0 {
+							total = int64(math.Round(state.CurrentBytes / state.CurrentPercent))
+						}
+						percent = int(math.Round(state.CurrentPercent * 100))
+						if percent < 0 {
+							percent = 0
+						} else if percent > 100 {
+							percent = 100
+						}
+					}
+					var speed int64
+					if !math.IsNaN(state.KBsPerSecond) && !math.IsInf(state.KBsPerSecond, 0) && state.KBsPerSecond > 0 {
+						speed = int64(state.KBsPerSecond * 1024)
 					}
 					onProgress(downloadProgress{
-						Percent: int(state.CurrentPercent * 100),
+						Percent: percent,
 						Current: int64(state.CurrentBytes),
 						Total:   total,
-						Speed:   int64(state.KBsPerSecond * 1024),
+						Speed:   speed,
 					})
 				case <-done:
 					return
@@ -699,6 +845,9 @@ func (a *App) downloadFromStore(ctx context.Context, accountID, bundleID string,
 				return appstore.DownloadOutput{}, purchaseErr
 			}
 			purchased = !errors.Is(purchaseErr, appstore.ErrLicenseAlreadyExists)
+			if purchased {
+				a.invalidateOwnedAppsCache(accountID)
+			}
 			output, err = store.Download(appstore.DownloadInput{
 				Context: ctx, Account: account, App: item, OutputPath: outputPath,
 				Progress: bar, ExternalVersionID: versionID, Platform: platform,
@@ -709,15 +858,22 @@ func (a *App) downloadFromStore(ctx context.Context, accountID, bundleID string,
 	if err != nil {
 		return DownloadResult{}, err
 	}
+	isIPA := strings.EqualFold(filepath.Ext(result.DestinationPath), ".ipa")
 	if err := ctx.Err(); err != nil {
+		if isIPA && result.DestinationPath != "" {
+			_ = os.Remove(result.DestinationPath)
+		}
 		return DownloadResult{}, err
 	}
-	if strings.EqualFold(filepath.Ext(result.DestinationPath), ".ipa") {
+	if isIPA {
 		if err := store.ReplicateSinf(appstore.ReplicateSinfInput{
 			Context:     ctx,
 			Sinfs:       result.Sinfs,
 			PackagePath: result.DestinationPath,
 		}); err != nil {
+			if result.DestinationPath != "" {
+				_ = os.Remove(result.DestinationPath)
+			}
 			return DownloadResult{}, err
 		}
 	}

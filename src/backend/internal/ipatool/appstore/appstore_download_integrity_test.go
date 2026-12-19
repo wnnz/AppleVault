@@ -120,3 +120,19 @@ func TestDownloadIntegrityChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPackageFileNameWithVersionIDPlatformIsolation(t *testing.T) {
+	app := App{ID: 414478124, BundleID: "com.tencent.xin"}
+	if got := packageFileNameWithVersionID(app, "8.0.50", "860000001", PlatformIPhone); got != "com.tencent.xin_414478124_8.0.50_860000001.ipa" {
+		t.Fatalf("iphone filename = %q", got)
+	}
+	if got := packageFileNameWithVersionID(app, "8.0.50", "860000001", PlatformIPad); got != "com.tencent.xin_414478124_8.0.50_860000001_ipad.ipa" {
+		t.Fatalf("ipad filename = %q", got)
+	}
+	if got := packageFileNameWithVersionID(app, "8.0.50", "860000001", PlatformAppleTV); got != "com.tencent.xin_414478124_8.0.50_860000001_appletv.ipa" {
+		t.Fatalf("appletv filename = %q", got)
+	}
+	if got := packageFileNameWithVersionID(app, "8.0.50", "860000001", PlatformMacOS); got != "com.tencent.xin_414478124_8.0.50_860000001.pkg" {
+		t.Fatalf("macos filename = %q", got)
+	}
+}
