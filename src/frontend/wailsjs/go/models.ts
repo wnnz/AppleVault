@@ -297,15 +297,19 @@ export namespace backend {
 	export class RuntimeInfo {
 	    os: string;
 	    usesSystemKeychain: boolean;
-	
+	    iosToolAvailable: boolean;
+	    iosToolPath?: string;
+
 	    static createFrom(source: any = {}) {
 	        return new RuntimeInfo(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.os = source["os"];
 	        this.usesSystemKeychain = source["usesSystemKeychain"];
+	        this.iosToolAvailable = source["iosToolAvailable"];
+	        this.iosToolPath = source["iosToolPath"];
 	    }
 	}
 	export class Settings {

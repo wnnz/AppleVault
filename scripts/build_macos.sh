@@ -227,6 +227,9 @@ fi
 if [[ -f "$REPO_ROOT/third_party/ipatool-LICENSE.txt" ]]; then
   cp "$REPO_ROOT/third_party/ipatool-LICENSE.txt" "$RESOURCES_DIR/ipatool-LICENSE.txt"
 fi
+if [[ -f "$REPO_ROOT/third_party/go-ios-LICENSE.txt" ]]; then
+  cp "$REPO_ROOT/third_party/go-ios-LICENSE.txt" "$RESOURCES_DIR/go-ios-LICENSE.txt"
+fi
 if [[ -f "$REPO_ROOT/LICENSE" ]]; then
   cp "$REPO_ROOT/LICENSE" "$RESOURCES_DIR/LICENSE"
 fi

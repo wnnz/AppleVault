@@ -1586,11 +1586,20 @@
   font-weight: 600;
 }
 
+.engine-badge-box.is-warning {
+  background: rgba(245, 158, 11, 0.14);
+  color: #d97706;
+}
+
 .engine-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: #34c759;
+}
+
+.engine-badge-box.is-warning .engine-dot {
+  background: #f59e0b;
 }
 
 /* About View */

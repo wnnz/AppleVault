@@ -1,4 +1,4 @@
-﻿# 果仓助手 (AppleVault) 增量发布构建脚本 (不会清空 build/bin 目录及依赖/数据)
+# 果仓助手 (AppleVault) 增量发布构建脚本 (不会清空 build/bin 目录及依赖/数据)
 param (
     [switch]$SkipFrontend = $false
 )
@@ -10,12 +10,9 @@ $FrontendDir = "$SourceDir/frontend"
 $ExternalToolsDir = "$ScriptDir/tools"
 Set-Location $ScriptDir
 
-# 确保 Go 与 go-winres 环境变量可用（支持便携式 Go）
+# 确保 Go 与 go-winres 环境变量可用（支持通过 APPLEVAULT_GO_ROOT 或 GOROOT 指定便携式 Go）
 if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
-    $GoCandidates = @(
-        "D:\Development\MyDockerComposes\.vendor-deploy\sub-manager-20261107\tools\go",
-        "$env:TEMP\liveagent-go1.27.1\go"
-    )
+    $GoCandidates = @($env:APPLEVAULT_GO_ROOT, $env:GOROOT) | Where-Object { $_ }
     foreach ($candidate in $GoCandidates) {
         if (Test-Path "$candidate\bin\go.exe") {
             $env:GOROOT = $candidate
@@ -23,6 +20,9 @@ if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
             break
         }
     }
+}
+if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
+    throw "未找到 Go 工具链，请先将 go 加入 PATH，或设置 APPLEVAULT_GO_ROOT / GOROOT 环境变量"
 }
 
 Write-Host "==> [0/4] 检查版本一致性..." -ForegroundColor Cyan
@@ -41,12 +41,19 @@ Write-Host "    当前版本: $AppVersion" -ForegroundColor DarkGray
 
 Write-Host "==> [1/4] 检查前端构建..." -ForegroundColor Cyan
 if (-not $SkipFrontend) {
-    Set-Location $FrontendDir
-    npm run build
-    if ($LASTEXITCODE -ne 0) {
-        throw "前端构建失败"
+    Push-Location $FrontendDir
+    try {
+        if (Get-Command pnpm -ErrorAction SilentlyContinue) {
+            pnpm run build
+        } else {
+            npm run build
+        }
+        if ($LASTEXITCODE -ne 0) {
+            throw "前端构建失败"
+        }
+    } finally {
+        Pop-Location
     }
-    Set-Location $ScriptDir
 }
 
 Write-Host "==> [2/4] 确保 build/bin 及 tools 目录结构..." -ForegroundColor Cyan

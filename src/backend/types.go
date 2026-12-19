@@ -137,6 +137,8 @@ type DownloadTask struct {
 type RuntimeInfo struct {
 	OS                 string `json:"os"`
 	UsesSystemKeychain bool   `json:"usesSystemKeychain"`
+	IOSToolAvailable   bool   `json:"iosToolAvailable"`
+	IOSToolPath        string `json:"iosToolPath,omitempty"`
 }
 
 type Settings struct {

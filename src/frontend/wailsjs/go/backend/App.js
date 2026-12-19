@@ -62,8 +62,8 @@ export function GetThemeHintShown() {
   return window['go']['backend']['App']['GetThemeHintShown']();
 }
 
-export function GetVersionMetadata(arg1, arg2, arg3) {
-  return window['go']['backend']['App']['GetVersionMetadata'](arg1, arg2, arg3);
+export function GetVersionMetadata(arg1, arg2, arg3, arg4) {
+  return window['go']['backend']['App']['GetVersionMetadata'](arg1, arg2, arg3, arg4);
 }
 
 export function InstallIPA(arg1, arg2) {
@@ -82,8 +82,8 @@ export function ListPurchases(arg1, arg2) {
   return window['go']['backend']['App']['ListPurchases'](arg1, arg2);
 }
 
-export function ListVersions(arg1, arg2) {
-  return window['go']['backend']['App']['ListVersions'](arg1, arg2);
+export function ListVersions(arg1, arg2, arg3) {
+  return window['go']['backend']['App']['ListVersions'](arg1, arg2, arg3);
 }
 
 export function Login(arg1, arg2, arg3) {

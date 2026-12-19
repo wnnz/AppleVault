@@ -117,6 +117,7 @@ const emit = defineEmits<{
 
 const message = useAppMessage()
 const downloadTasks = ref<main.DownloadTask[]>([])
+const deletedTaskIds = new Set<string>()
 
 const activeTaskCount = computed(() =>
   downloadTasks.value.filter(t => t.status === 'downloading' || t.status === 'pending').length
@@ -133,6 +134,12 @@ async function loadDownloadTasks() {
   try {
     const list = await GetDownloadTasks()
     downloadTasks.value = list || []
+    if (deletedTaskIds.size > 200) {
+      const activeIds = new Set(downloadTasks.value.map(t => t.id))
+      for (const id of deletedTaskIds) {
+        if (!activeIds.has(id)) deletedTaskIds.delete(id)
+      }
+    }
     emit('activeCountChanged', activeTaskCount.value)
   } catch (err: any) {
     console.error('加载任务失败:', err)
@@ -150,13 +157,15 @@ async function addDownloadTask(
   versionId: string = '',
   fileSize: string = '',
   platform: string = ''
-) {
+): Promise<boolean> {
   try {
     await AddDownloadTask(appName, bundleID, appId, version, versionId, fileSize, platform)
     message.success(`已添加任务「${appName}」到下载中心`)
     await loadDownloadTasks()
+    return true
   } catch (err: any) {
     message.error(`添加下载失败: ${err}`)
+    return false
   }
 }
 
@@ -165,6 +174,9 @@ async function addDownloadTask(
  */
 async function handleClearCompleted() {
   try {
+    for (const task of downloadTasks.value) {
+      if (task.status === 'completed') deletedTaskIds.add(task.id)
+    }
     await ClearCompletedDownloadTasks()
     await loadDownloadTasks()
     message.success('已清空所有已完成任务')
@@ -190,9 +202,11 @@ async function handleCancelTask(id: string) {
  */
 async function handleDeleteTask(id: string) {
   try {
+    deletedTaskIds.add(id)
     await DeleteDownloadTask(id)
     await loadDownloadTasks()
   } catch (err: any) {
+    deletedTaskIds.delete(id)
     message.error(`删除失败: ${err}`)
   }
 }
@@ -214,6 +228,7 @@ async function handleRetryTask(task: main.DownloadTask) {
  * 实时更新单个任务进度状态
  */
 function updateTask(updatedTask: main.DownloadTask) {
+  if (deletedTaskIds.has(updatedTask.id)) return
   const idx = downloadTasks.value.findIndex(t => t.id === updatedTask.id)
   if (idx !== -1) {
     downloadTasks.value[idx] = updatedTask

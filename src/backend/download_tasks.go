@@ -194,6 +194,7 @@ func (a *App) taskExistsLocked(task *DownloadTask) bool {
 }
 
 func (a *App) hasActiveDuplicateLocked(candidate *DownloadTask) bool {
+	candidatePlatform := strings.ToLower(strings.TrimSpace(candidate.Platform))
 	for _, item := range a.tasks {
 		if item.Status != "pending" && item.Status != "downloading" {
 			continue
@@ -202,7 +203,7 @@ func (a *App) hasActiveDuplicateLocked(candidate *DownloadTask) bool {
 			strings.EqualFold(strings.TrimSpace(item.BundleID), strings.TrimSpace(candidate.BundleID)) &&
 			item.AppID == candidate.AppID &&
 			item.VersionID == candidate.VersionID &&
-			item.Platform == candidate.Platform {
+			strings.ToLower(strings.TrimSpace(item.Platform)) == candidatePlatform {
 			return true
 		}
 	}
@@ -451,13 +452,13 @@ func (a *App) DeleteDownloadTask(id string) {
 
 func (a *App) ClearCompletedDownloadTasks() {
 	a.tasksMu.Lock()
-	active := make([]*DownloadTask, 0)
+	remaining := make([]*DownloadTask, 0, len(a.tasks))
 	for _, t := range a.tasks {
-		if t.Status == "downloading" || t.Status == "pending" {
-			active = append(active, t)
+		if t.Status != "completed" {
+			remaining = append(remaining, t)
 		}
 	}
-	a.tasks = active
+	a.tasks = remaining
 	a.saveTasksLocked()
 	a.tasksMu.Unlock()
 	if a.ctx != nil {

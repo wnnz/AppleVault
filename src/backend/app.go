@@ -28,6 +28,8 @@ type App struct {
 	settingsMu              sync.RWMutex
 	cancelMu                sync.Mutex
 	cancelFn                context.CancelFunc
+	slotCancels             map[string]slotCancelEntry
+	nextSlotCancelID        uint64
 
 	purchaseCancelMu     sync.Mutex
 	purchaseCancelers    map[uint64]context.CancelFunc
@@ -61,6 +63,9 @@ type App struct {
 	storeSessions            map[storeSessionKey]appstore.AppStore
 	lookupMu                 sync.RWMutex
 	lookupCache              map[string]cachedLookupEntry
+	ownedAppsMu              sync.Mutex
+	ownedAppsCache           map[string]cachedOwnedAppsEntry
+	ownedAppsLoading         map[string]*ownedAppsLoadCall
 	versionMetaMu            sync.Mutex
 	versionMetaLoaded        bool
 	versionMetaDataDir       string
@@ -70,6 +75,11 @@ type App struct {
 	versionMetaFlushTimer    *time.Timer
 	versionMetaFlushDelay    time.Duration
 	versionMetaWriteMu       sync.Mutex
+}
+
+type slotCancelEntry struct {
+	id     uint64
+	cancel context.CancelFunc
 }
 
 func NewApp() *App {
@@ -83,10 +93,13 @@ func NewApp() *App {
 		taskCancels:              make(map[string]context.CancelFunc),
 		taskDone:                 make(map[string]chan struct{}),
 		downloadSem:              make(chan struct{}, maxConcurrentDownloads),
+		slotCancels:              make(map[string]slotCancelEntry),
 		purchaseCancelers:        make(map[uint64]context.CancelFunc),
 		tokenRefreshing:          make(map[string]*tokenRefreshCall),
 		storeSessions:            make(map[storeSessionKey]appstore.AppStore),
 		lookupCache:              make(map[string]cachedLookupEntry),
+		ownedAppsCache:           make(map[string]cachedOwnedAppsEntry),
+		ownedAppsLoading:         make(map[string]*ownedAppsLoadCall),
 		versionMetaEntries:       make(map[string]cachedVersionMetadata),
 		versionMetaBundleToAppID: make(map[string]int64),
 		versionMetaFlushDelay:    defaultVersionMetadataFlushDelay,
@@ -217,11 +230,21 @@ func sanitizeAccountDir(email string) string {
 	if clean == "" {
 		return "default"
 	}
-	invalidChars := `\/:*?"<>|`
-	for _, c := range invalidChars {
-		clean = strings.ReplaceAll(clean, string(c), "_")
+	var b strings.Builder
+	b.Grow(len(clean))
+	for _, r := range clean {
+		if r < 0x20 || strings.ContainsRune(`\/:*?"<>|`, r) {
+			b.WriteByte('_')
+		} else {
+			b.WriteRune(r)
+		}
 	}
-	return clean
+	safe := strings.ReplaceAll(b.String(), "..", "_")
+	safe = strings.Trim(safe, ". ")
+	if safe == "" || strings.Trim(safe, "_") == "" {
+		return "default"
+	}
+	return safe
 }
 
 func (a *App) getAccountIdentifier() string {
@@ -247,7 +270,7 @@ func (a *App) getDownloadsDirForAccount(accountID string) string {
 	a.accountMu.RUnlock()
 	accountDir := sanitizeAccountDir(email)
 	if accountDir == "default" && accountID != "" {
-		accountDir = accountID
+		accountDir = sanitizeAccountDir(accountID)
 	}
 	downloadsDir := filepath.Join(a.getDataDir(), "downloads", accountDir)
 	_ = os.MkdirAll(downloadsDir, 0755)
@@ -279,7 +302,7 @@ func (a *App) ensureDataMigration() {
 		if appData != "" {
 			oldSettings := filepath.Join(appData, "IPAToolGUI", "settings.json")
 			if oldData, err := os.ReadFile(oldSettings); err == nil {
-				_ = os.WriteFile(newSettings, oldData, 0644)
+				_ = writeFileAtomic(newSettings, oldData, 0600)
 			}
 		}
 	}
@@ -297,7 +320,7 @@ func (a *App) ensureDataMigration() {
 }
 
 func copyDir(src, dst string) {
-	_ = os.MkdirAll(dst, 0755)
+	_ = os.MkdirAll(dst, 0700)
 	entries, err := os.ReadDir(src)
 	if err != nil {
 		return
@@ -310,7 +333,7 @@ func copyDir(src, dst string) {
 		} else {
 			data, err := os.ReadFile(srcPath)
 			if err == nil {
-				_ = os.WriteFile(dstPath, data, 0644)
+				_ = os.WriteFile(dstPath, data, 0600)
 			}
 		}
 	}
@@ -375,11 +398,13 @@ func (a *App) loadSettings() {
 		a.settings.DefaultPlatform = "iphone"
 	}
 	if needsMigration {
-		file, protected := a.preparePersistedSettingsLocked()
-		if protected {
+		file, protected, protectErr := a.preparePersistedSettingsLocked()
+		if protectErr == nil && protected {
 			if data, err := json.MarshalIndent(file, "", "  "); err == nil {
 				_ = writeFileAtomic(a.getSettingsFilePath(), data, 0600)
 			}
+		} else if protectErr != nil {
+			a.writeDiagnostic("settings.passphrase_protect_failed", map[string]interface{}{"error": protectErr.Error()})
 		}
 	}
 	a.invalidateStoreSessions("")
@@ -432,22 +457,37 @@ func (a *App) saveTasksLocked() {
 	}
 }
 
-func (a *App) preparePersistedSettingsLocked() (persistedSettings, bool) {
+var (
+	secretProtectionSupportedFunc = secretProtectionSupported
+	protectSecretFunc             = protectSecret
+)
+
+func (a *App) preparePersistedSettingsLocked() (persistedSettings, bool, error) {
 	file := persistedSettings{Settings: a.settings}
 	if a.settings.KeychainPassphrase != "" {
-		if protected, err := protectSecret(a.settings.KeychainPassphrase); err == nil && protected != "" {
+		if secretProtectionSupportedFunc() {
+			protected, err := protectSecretFunc(a.settings.KeychainPassphrase)
+			if err != nil || protected == "" {
+				if err == nil {
+					err = fmt.Errorf("加密返回空密文")
+				}
+				return persistedSettings{}, false, fmt.Errorf("无法安全加密钥匙串密码（已拒绝明文写入）: %w", err)
+			}
 			file.KeychainPassphrase = ""
 			file.ProtectedKeychainPassphrase = protected
-			return file, true
+			return file, true, nil
 		}
 	} else if a.undecryptablePassphrase != "" {
 		file.ProtectedKeychainPassphrase = a.undecryptablePassphrase
 	}
-	return file, false
+	return file, false, nil
 }
 
 func (a *App) saveSettingsLocked() error {
-	file, _ := a.preparePersistedSettingsLocked()
+	file, _, err := a.preparePersistedSettingsLocked()
+	if err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(file, "", "  ")
 	if err != nil {
 		return err
@@ -487,9 +527,18 @@ func (a *App) GetRecentLogs() []string {
 }
 
 func (a *App) GetRuntimeInfo() RuntimeInfo {
+	iosToolPath := a.resolveIOSToolPath()
+	iosAvailable := false
+	if info, err := os.Stat(iosToolPath); err == nil && !info.IsDir() {
+		iosAvailable = true
+	} else {
+		iosToolPath = ""
+	}
 	return RuntimeInfo{
 		OS:                 goruntime.GOOS,
 		UsesSystemKeychain: goruntime.GOOS == "darwin",
+		IOSToolAvailable:   iosAvailable,
+		IOSToolPath:        iosToolPath,
 	}
 }
 
@@ -527,6 +576,7 @@ func (a *App) SaveSettings(s Settings) error {
 		}
 	}
 	a.settingsMu.Lock()
+	prev := a.settings
 	// The keychain passphrase is managed explicitly from Account Center. Preserve it
 	// when other settings are saved so a stale frontend form cannot invalidate credentials.
 	s.KeychainPassphrase = a.settings.KeychainPassphrase
@@ -534,9 +584,14 @@ func (a *App) SaveSettings(s Settings) error {
 	s.DefaultDownloadDir = a.getDownloadsDir()
 	a.settings = s
 	err := a.saveSettingsLocked()
+	if err != nil {
+		a.settings = prev
+		a.settingsMu.Unlock()
+		return err
+	}
 	a.settingsMu.Unlock()
 	a.invalidateStoreSessions("")
-	return err
+	return nil
 }
 
 func (a *App) GetThemeHintShown() bool {
@@ -548,8 +603,13 @@ func (a *App) GetThemeHintShown() bool {
 func (a *App) MarkThemeHintShown() error {
 	a.settingsMu.Lock()
 	defer a.settingsMu.Unlock()
+	prev := a.settings.ThemeHintShown
 	a.settings.ThemeHintShown = true
-	return a.saveSettingsLocked()
+	if err := a.saveSettingsLocked(); err != nil {
+		a.settings.ThemeHintShown = prev
+		return err
+	}
+	return nil
 }
 
 func (a *App) SetKeychainPassphrase(passphrase string) error {
@@ -557,12 +617,20 @@ func (a *App) SetKeychainPassphrase(passphrase string) error {
 		return fmt.Errorf("钥匙串密码不能为空")
 	}
 	a.settingsMu.Lock()
+	prevPassphrase := a.settings.KeychainPassphrase
+	prevUndecryptable := a.undecryptablePassphrase
 	a.settings.KeychainPassphrase = passphrase
 	a.undecryptablePassphrase = ""
 	err := a.saveSettingsLocked()
+	if err != nil {
+		a.settings.KeychainPassphrase = prevPassphrase
+		a.undecryptablePassphrase = prevUndecryptable
+		a.settingsMu.Unlock()
+		return err
+	}
 	a.settingsMu.Unlock()
 	a.invalidateStoreSessions("")
-	return err
+	return nil
 }
 
 func parseAndValidateProxyURL(raw string) (*url.URL, error) {
@@ -662,13 +730,23 @@ func (a *App) cancelStoreCommands() bool {
 	a.cancelMu.Lock()
 	cancel := a.cancelFn
 	a.cancelFn = nil
+	slotCancelers := make([]context.CancelFunc, 0, len(a.slotCancels))
+	for slot, entry := range a.slotCancels {
+		if entry.cancel != nil {
+			slotCancelers = append(slotCancelers, entry.cancel)
+		}
+		delete(a.slotCancels, slot)
+	}
 	a.cancelMu.Unlock()
 
 	if cancel != nil {
 		cancel()
 	}
+	for _, fn := range slotCancelers {
+		fn()
+	}
 	purchaseCancelled := a.cancelPurchaseCommands()
-	return cancel != nil || purchaseCancelled
+	return cancel != nil || len(slotCancelers) > 0 || purchaseCancelled
 }
 
 func (a *App) startInstallCommandContext() (context.Context, func(), error) {
@@ -730,6 +808,9 @@ func (a *App) startPurchaseCommandContext() (context.Context, func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	a.purchaseCancelMu.Lock()
+	if a.purchaseCancelers == nil {
+		a.purchaseCancelers = make(map[uint64]context.CancelFunc)
+	}
 	a.nextPurchaseCancelID++
 	id := a.nextPurchaseCancelID
 	a.purchaseCancelers[id] = cancel
@@ -743,6 +824,36 @@ func (a *App) startPurchaseCommandContext() (context.Context, func()) {
 	return ctx, func() {
 		cancel()
 		cleanup()
+	}
+}
+
+func (a *App) startSlottedCommandContext(slot string) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	a.cancelMu.Lock()
+	if a.slotCancels == nil {
+		a.slotCancels = make(map[string]slotCancelEntry)
+	}
+	var prev context.CancelFunc
+	if existing, ok := a.slotCancels[slot]; ok {
+		prev = existing.cancel
+	}
+	a.nextSlotCancelID++
+	id := a.nextSlotCancelID
+	a.slotCancels[slot] = slotCancelEntry{id: id, cancel: cancel}
+	a.cancelMu.Unlock()
+
+	if prev != nil {
+		prev()
+	}
+
+	return ctx, func() {
+		cancel()
+		a.cancelMu.Lock()
+		if current, ok := a.slotCancels[slot]; ok && current.id == id {
+			delete(a.slotCancels, slot)
+		}
+		a.cancelMu.Unlock()
 	}
 }
 

@@ -159,13 +159,18 @@ function resetPurchasedState() {
   purchasedApps.value = []
 }
 
+function cancelLoading() {
+  loadSequence++
+  isPurchasedLoading.value = false
+}
+
 /**
- * 分页并发获取 Apple ID 名下的所有已购记录
+ * 获取 Apple ID 名下的所有已购记录（后端第 1 页全量缓存，后续页直接命中内存切片）
  */
 async function loadPurchases() {
   const seq = ++loadSequence
   isPurchasedLoading.value = true
-  emit('busyChange', true, '正在获取已购应用总数...')
+  emit('busyChange', true, '正在获取已购应用列表...')
   purchasedLoadLoaded.value = 0
   purchasedLoadTotal.value = 0
 
@@ -182,27 +187,14 @@ async function loadPurchases() {
     purchasedLoadLoaded.value = allApps.length
     purchasedTotal.value = firstTotal
 
-    const maxConcurrentPages = 4
-    for (let batchStart = 2; batchStart <= totalPages; batchStart += maxConcurrentPages) {
+    for (let page = 2; page <= totalPages; page++) {
       if (seq !== loadSequence) return
-      const pages = Array.from(
-        { length: Math.min(maxConcurrentPages, totalPages - batchStart + 1) },
-        (_, index) => batchStart + index
-      )
-      const pageResults = await Promise.all(pages.map(async page => {
-        const pageResult = await ListPurchases(page, pageSize)
-        if (seq !== loadSequence) return { page, apps: [] as main.AppItem[] }
-        const pageApps = pageResult.apps || []
-        purchasedLoadLoaded.value = Math.min(purchasedLoadLoaded.value + pageApps.length, firstTotal)
-        emit('busyChange', true, `正在加载已购应用 (${purchasedLoadLoaded.value}/${firstTotal})...`)
-        return { page, apps: pageApps }
-      }))
+      const pageResult = await ListPurchases(page, pageSize)
       if (seq !== loadSequence) return
-
-      pageResults.sort((a, b) => a.page - b.page)
-      for (const result of pageResults) {
-        allApps.push(...result.apps)
-      }
+      const pageApps = pageResult.apps || []
+      allApps.push(...pageApps)
+      purchasedLoadLoaded.value = Math.min(allApps.length, firstTotal)
+      emit('busyChange', true, `正在加载已购应用 (${purchasedLoadLoaded.value}/${firstTotal})...`)
     }
 
     purchasedApps.value = allApps
@@ -279,6 +271,7 @@ defineExpose({
   purchasedApps,
   purchasedTotal,
   loadPurchases,
-  resetPurchasedState
+  resetPurchasedState,
+  cancelLoading
 })
 </script>

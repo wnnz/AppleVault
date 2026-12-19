@@ -54,9 +54,13 @@ try {
     if (Test-Path "$RepoRoot/LICENSE") {
         Copy-Item "$RepoRoot/LICENSE" (Join-Path $AppStage "LICENSE") -Force
     }
-    if (Test-Path "$RepoRoot/third_party/ipatool-LICENSE.txt") {
-        New-Item -ItemType Directory -Force (Join-Path $AppStage "third_party") | Out-Null
-        Copy-Item "$RepoRoot/third_party/ipatool-LICENSE.txt" (Join-Path $AppStage "third_party\ipatool-LICENSE.txt") -Force
+    $ThirdPartyLicenses = @("ipatool-LICENSE.txt", "go-ios-LICENSE.txt")
+    foreach ($LicenseName in $ThirdPartyLicenses) {
+        $LicenseSrc = Join-Path "$RepoRoot/third_party" $LicenseName
+        if (Test-Path $LicenseSrc) {
+            New-Item -ItemType Directory -Force (Join-Path $AppStage "third_party") | Out-Null
+            Copy-Item $LicenseSrc (Join-Path $AppStage "third_party\$LicenseName") -Force
+        }
     }
 
     if (Test-Path $ZipPath) {

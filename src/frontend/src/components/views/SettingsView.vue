@@ -16,13 +16,13 @@
         <div class="settings-group-title">底层引擎与环境</div>
         <div class="settings-field-row">
           <div class="field-meta">
-            <div class="field-title">CLI 引擎状态</div>
-            <div class="field-desc">App Store 服务已内置；自动检测 tools/ 目录与系统环境变量中的 go-ios</div>
+            <div class="field-title">底层引擎状态</div>
+            <div class="field-desc">App Store 服务已内置；自动检测 tools/ 目录与系统环境变量中的 go-ios 设备安装工具</div>
           </div>
           <div class="field-control">
-            <div class="engine-badge-box">
+            <div class="engine-badge-box" :class="{ 'is-warning': runtimeChecked && !iosToolAvailable }" :title="iosToolPath || undefined">
               <span class="engine-dot"></span>
-              <span class="engine-text">引擎就绪</span>
+              <span class="engine-text">{{ !runtimeChecked || iosToolAvailable ? '引擎就绪' : '未检测到 go-ios' }}</span>
             </div>
           </div>
         </div>
@@ -34,7 +34,7 @@
         <div class="settings-field-row">
           <div class="field-meta">
             <div class="field-title">启用网络代理</div>
-            <div class="field-desc">App Store 接口认证时通过环境变量透传 HTTP / SOCKS5 代理</div>
+            <div class="field-desc">启用后所有 App Store 与更新检查请求将通过下方 HTTP / HTTPS / SOCKS5 代理转发</div>
           </div>
           <div class="field-control">
             <AppSwitch
@@ -123,6 +123,7 @@
 import { ref } from 'vue'
 import { backend as main } from '../../../wailsjs/go/models'
 import {
+  GetRuntimeInfo,
   GetSettings,
   SaveSettings,
   TestProxy,
@@ -142,6 +143,9 @@ const emit = defineEmits<{
 
 const message = useAppMessage()
 const isTestingProxy = ref(false)
+const runtimeChecked = ref(false)
+const iosToolAvailable = ref(true)
+const iosToolPath = ref('')
 
 const platformOptions = [
   { label: 'iPhone (iOS)', value: 'iphone' },
@@ -159,14 +163,27 @@ const settings = ref<main.Settings>({
   proxyUrl: 'http://127.0.0.1:10808'
 })
 
+function sanitizeSettingsForState(s: main.Settings): main.Settings {
+  return { ...s, keychainPassphrase: '' }
+}
+
 /**
- * 从后端载入应用配置
+ * 从后端载入应用配置与底层工具状态
  */
 async function loadSettings() {
   try {
-    const s = await GetSettings()
-    settings.value = s
-    emit('settingsChanged', s)
+    const [s, runtimeInfo] = await Promise.all([
+      GetSettings(),
+      GetRuntimeInfo().catch(() => null)
+    ])
+    const sanitized = sanitizeSettingsForState(s)
+    settings.value = sanitized
+    emit('settingsChanged', sanitized)
+    if (runtimeInfo && typeof runtimeInfo.iosToolAvailable === 'boolean') {
+      iosToolAvailable.value = runtimeInfo.iosToolAvailable
+      iosToolPath.value = runtimeInfo.iosToolPath || ''
+      runtimeChecked.value = true
+    }
   } catch (err: any) {
     console.error('加载设置失败:', err)
   }
@@ -180,7 +197,7 @@ async function onProxyToggle(val: boolean) {
   settings.value.enableProxy = val
   try {
     await SaveSettings(settings.value)
-    emit('settingsChanged', settings.value)
+    emit('settingsChanged', { ...settings.value })
     message.info(val ? '已开启网络代理' : '已关闭网络代理')
   } catch (err: any) {
     settings.value.enableProxy = prev
@@ -217,7 +234,7 @@ async function handleTestProxy() {
 async function handleSaveSettings() {
   try {
     await SaveSettings(settings.value)
-    emit('settingsChanged', settings.value)
+    emit('settingsChanged', { ...settings.value })
     message.success('设置已保存并生效！')
   } catch (err: any) {
     message.error(`保存失败: ${err}`)

@@ -77,6 +77,9 @@ func (a *App) ListDevices() ([]DeviceInfo, error) {
 		}(i)
 	}
 	wg.Wait()
+	sort.Slice(devices, func(i, j int) bool {
+		return strings.ToLower(devices[i].Name) < strings.ToLower(devices[j].Name)
+	})
 
 	if len(devices) == 0 {
 		a.emitLog("未发现可用苹果设备，请确认设备已解锁并信任此电脑。")
@@ -334,8 +337,27 @@ func parseDeviceList(output string) ([]DeviceInfo, error) {
 	var envelope struct {
 		DeviceList []json.RawMessage `json:"deviceList"`
 	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &envelope); err != nil {
-		return nil, err
+	trimmed := strings.TrimSpace(output)
+	if err := json.Unmarshal([]byte(trimmed), &envelope); err != nil {
+		parsed := false
+		lines := strings.Split(trimmed, "\n")
+		for i := len(lines) - 1; i >= 0; i-- {
+			line := strings.TrimSpace(lines[i])
+			if !strings.HasPrefix(line, "{") || !strings.Contains(line, `"deviceList"`) {
+				continue
+			}
+			var candidate struct {
+				DeviceList []json.RawMessage `json:"deviceList"`
+			}
+			if lineErr := json.Unmarshal([]byte(line), &candidate); lineErr == nil && candidate.DeviceList != nil {
+				envelope = candidate
+				parsed = true
+				break
+			}
+		}
+		if !parsed {
+			return nil, err
+		}
 	}
 
 	devices := make([]DeviceInfo, 0, len(envelope.DeviceList))

@@ -40,16 +40,20 @@ func (t *appstore) ReplicateSinf(input ReplicateSinfInput) error {
 		return err
 	}
 
-	if err := t.os.Remove(input.PackagePath); err != nil {
+	backupPath := fmt.Sprintf("%s.bak", input.PackagePath)
+	_ = t.os.Remove(backupPath)
+	if err := t.os.Rename(input.PackagePath, backupPath); err != nil {
 		_ = t.os.Remove(tmpPath)
-		return fmt.Errorf("failed to remove original file: %w", err)
+		return fmt.Errorf("failed to stage original file: %w", err)
 	}
 
 	if err := t.os.Rename(tmpPath, input.PackagePath); err != nil {
+		_ = t.os.Rename(backupPath, input.PackagePath)
 		_ = t.os.Remove(tmpPath)
 		return fmt.Errorf("failed to rename replicated file: %w", err)
 	}
 
+	_ = t.os.Remove(backupPath)
 	return nil
 }
 

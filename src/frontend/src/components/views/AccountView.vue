@@ -99,7 +99,7 @@
     </AppCard>
 
     <!-- 添加账号弹窗 -->
-    <AppDialog v-model="showLoginModal" title="添加 Apple ID" style="width: 440px;">
+    <AppDialog v-model="showLoginModal" title="添加 Apple ID" :mask-closable="!isLoggingIn" style="width: 440px;">
       <div class="modal-dialog-inner">
         <div class="form-item-clean">
           <label class="clean-label">Apple ID 账户邮箱</label>
@@ -255,6 +255,9 @@ async function saveKeychainPassphrase() {
     savedKeychainPassphrase.value = keychainPassphrase.value
     message.success('钥匙串密码已保存')
     emit('busyChange', false, '钥匙串密码已更新')
+    if (accounts.value.length > 0 && !isLoggedIn.value) {
+      void refreshAccount(false)
+    }
   } catch (err: any) {
     message.error(`保存钥匙串密码失败: ${err}`)
     emit('busyChange', false, '钥匙串密码保存失败')
@@ -267,7 +270,7 @@ async function loadKeychainPassphrase() {
   try {
     const [settings, runtimeInfo] = await Promise.all([
       GetSettings(),
-      GetRuntimeInfo().catch(() => ({ os: '', usesSystemKeychain: false }))
+      GetRuntimeInfo().catch(() => ({ os: '', usesSystemKeychain: false, iosToolAvailable: false }))
     ])
     keychainPassphrase.value = settings.keychainPassphrase || ''
     savedKeychainPassphrase.value = keychainPassphrase.value
@@ -345,7 +348,6 @@ async function handleLogin() {
       showLoginModal.value = false
       account.value = res.account
       accounts.value = await GetAccounts()
-      emit('accountChanged', res.account)
       emit('loginSuccess', res.account)
       message.success(`登录成功: ${res.account.name}`)
       loginForm.value.password = ''

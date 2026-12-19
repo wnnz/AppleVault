@@ -34,7 +34,7 @@
           :default-platform="currentSettings.defaultPlatform"
           @select-app-for-versions="handleSelectAppForVersions"
           @download-app="handleDownloadApp"
-          @busy-change="handleBusyChange"
+          @busy-change="(busy, text) => handleBusyChange('search', busy, text)"
         />
 
         <!-- VIEW 2: 历史版本 (versions) -->
@@ -43,7 +43,7 @@
           ref="versionsViewRef"
           :effective-theme="effectiveTheme"
           @download-version="handleDownloadVersion"
-          @busy-change="handleBusyChange"
+          @busy-change="(busy, text) => handleBusyChange('versions', busy, text)"
         />
 
         <!-- VIEW 3: 下载中心 (download) -->
@@ -62,14 +62,14 @@
           :effective-theme="effectiveTheme"
           @select-app-for-versions="handleSelectAppForVersions"
           @download-app="handleDownloadApp"
-          @busy-change="handleBusyChange"
+          @busy-change="(busy, text) => handleBusyChange('purchased', busy, text)"
         />
 
         <!-- VIEW 5: 设备直装 (installer) -->
         <InstallerView
           v-show="activeTab === 'installer'"
           ref="installerViewRef"
-          @busy-change="handleBusyChange"
+          @busy-change="(busy, text) => handleBusyChange('installer', busy, text)"
         />
 
         <!-- VIEW 6: 账号中心 (account) -->
@@ -78,7 +78,7 @@
           ref="accountViewRef"
           @login-success="onLoginSuccess"
           @account-changed="onAccountChanged"
-          @busy-change="handleBusyChange"
+          @busy-change="(busy, text) => handleBusyChange('account', busy, text)"
           @navigate="activeTab = $event"
         />
 
@@ -87,7 +87,7 @@
           v-show="activeTab === 'settings'"
           ref="settingsViewRef"
           @settings-changed="onSettingsChanged"
-          @busy-change="handleBusyChange"
+          @busy-change="(busy, text) => handleBusyChange('settings', busy, text)"
         />
 
         <!-- VIEW 8: 关于软件 (about) -->
@@ -149,7 +149,8 @@ const isDemoMode = urlParams?.get('demo') === '1'
 const storedLoggedIn = typeof window !== 'undefined' ? localStorage.getItem('apple_vault_logged_in') === 'true' : false
 
 const activeTab = ref(initialTabParam || (isDemoMode || storedLoggedIn ? 'search' : 'account'))
-const isAnyOperationRunning = ref(false)
+const busySources = ref<Record<string, boolean>>({})
+const isAnyOperationRunning = computed(() => Object.values(busySources.value).some(Boolean))
 const statusText = ref('就绪')
 const appVersion = ref(bundledAppVersion)
 const dialog = useAppDialog()
@@ -179,8 +180,13 @@ const currentSettings = ref<main.Settings>({
 })
 const activeTaskCount = ref(0)
 
-function handleBusyChange(busy: boolean, text?: string) {
-  isAnyOperationRunning.value = busy
+function handleBusyChange(source: string, busy: boolean, text?: string) {
+  if (busy) {
+    busySources.value = { ...busySources.value, [source]: true }
+  } else if (busySources.value[source]) {
+    const { [source]: _, ...rest } = busySources.value
+    busySources.value = rest
+  }
   if (text) {
     statusText.value = text
   }
@@ -229,16 +235,20 @@ function handleSelectAppForVersions(app: main.AppItem, platform = '') {
   versionsViewRef.value?.selectAppForVersions(app, platform)
 }
 
-function handleDownloadApp(app: main.AppItem, platform = '') {
-  downloadViewRef.value?.addDownloadTask(app.name, app.bundleID, app.id, app.version || '最新版', '', '', platform)
-  activeTab.value = 'download'
+async function handleDownloadApp(app: main.AppItem, platform = '') {
+  const added = await downloadViewRef.value?.addDownloadTask(app.name, app.bundleID, app.id, app.version || '最新版', '', '', platform)
+  if (added) {
+    activeTab.value = 'download'
+  }
 }
 
-function handleDownloadVersion(row: VersionItem, form: { appName: string; bundleId: string; appId: number; platform?: string }) {
+async function handleDownloadVersion(row: VersionItem, form: { appName: string; bundleId: string; appId: number; platform?: string }) {
   const appName = form.appName || form.bundleId
   const ver = row.displayVersion !== '未查询' ? row.displayVersion : (row.versionId ? `Build ${row.versionId}` : '最新版')
-  downloadViewRef.value?.addDownloadTask(appName, form.bundleId, form.appId, ver, row.versionId, row.fileSize, form.platform || '')
-  activeTab.value = 'download'
+  const added = await downloadViewRef.value?.addDownloadTask(appName, form.bundleId, form.appId, ver, row.versionId, row.fileSize, form.platform || '')
+  if (added) {
+    activeTab.value = 'download'
+  }
 }
 
 function handleInstallTask(outputPath: string) {
@@ -252,16 +262,18 @@ function handleInstallTask(outputPath: string) {
 }
 
 function handleCancel() {
-  if (activeTab.value === 'installer') {
+  const isInstalling = !!installerViewRef.value?.isInstallingIPA
+  if (isInstalling) {
     void CancelInstallIPA()
-    isAnyOperationRunning.value = false
-    statusText.value = '正在取消 IPA 安装...'
-    return
   }
-  versionsViewRef.value?.stopAllQueries()
-  CancelRunningCommand()
-  isAnyOperationRunning.value = false
-  statusText.value = '已终止当前操作'
+  const hasOtherBusy = Object.keys(busySources.value).some(key => key !== 'installer' && busySources.value[key])
+  if (!isInstalling || hasOtherBusy) {
+    versionsViewRef.value?.stopAllQueries()
+    purchasedViewRef.value?.cancelLoading()
+    void CancelRunningCommand()
+  }
+  busySources.value = {}
+  statusText.value = isInstalling && !hasOtherBusy ? '正在取消 IPA 安装...' : '已终止当前操作'
 }
 
 async function loadAppVersion() {

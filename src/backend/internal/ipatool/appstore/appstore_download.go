@@ -537,6 +537,12 @@ func packageFileNameWithVersionID(app App, version, externalVersionID string, pl
 		parts = append(parts, safeVersionID)
 	}
 
+	if platform != "" && platform != PlatformIPhone && platform != PlatformMacOS {
+		if safePlatform := sanitizeFileComponent(string(platform)); safePlatform != "" {
+			parts = append(parts, safePlatform)
+		}
+	}
+
 	if len(parts) == 0 {
 		parts = append(parts, "package")
 	}
